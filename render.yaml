@@ -32,8 +32,10 @@ envVarGroups:
         value: "50"
       - key: SENDING_ENABLED
         value: "false"
+      # No email setup in demo: outreach is off, and verification/reset links are written to the API logs.
+      # To send real mail later: EMAIL_PROVIDER=smtp + SMTP_URL + MAIL_FROM on both services (docs/13-DEPLOY.md).
       - key: EMAIL_PROVIDER
-        value: smtp
+        value: none
       - key: SENDING_DOMAIN
         value: linktuno.example
       - key: QUEUE_PREFIX
@@ -62,10 +64,6 @@ services:
         fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
       - key: PUBLIC_URL # the Vercel URL, e.g. https://linktuno.vercel.app (no trailing slash)
         sync: false
-      - key: SMTP_URL # e.g. smtp://LOGIN:PASSWORD@smtp-relay.brevo.com:587 (verification + reset emails)
-        sync: false
-      - key: MAIL_FROM # e.g. Linktuno <no-reply@yourdomain.com> (must be a sender your SMTP allows)
-        sync: false
 
   - type: worker
     name: linktuno-worker
@@ -81,10 +79,6 @@ services:
       - key: REDIS_URL
         fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
       - key: PUBLIC_URL # same value as the API
-        sync: false
-      - key: SMTP_URL # same value as the API
-        sync: false
-      - key: MAIL_FROM # same value as the API
         sync: false
 
   - type: keyvalue

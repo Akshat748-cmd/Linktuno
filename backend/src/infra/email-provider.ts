@@ -29,8 +29,16 @@ export class SmtpEmailProvider implements EmailProvider {
   }
 }
 
-/** SMTP delivery when EMAIL_PROVIDER=smtp and SMTP_URL is set; otherwise the providers package's (mock) sender. */
+/** Outreach switched off (demo deployments). Never reached while SENDING_ENABLED=false; refuses loudly if it is. */
+export class DisabledEmailProvider implements EmailProvider {
+  async send(): Promise<{ messageId: string }> {
+    throw new Error('Outreach email is disabled (EMAIL_PROVIDER=none)');
+  }
+}
+
+/** EMAIL_PROVIDER: smtp => SMTP_URL, none => disabled, mock => the providers package's recording sender. */
 export function createEmailProvider(config: Pick<Config, 'EMAIL_PROVIDER' | 'SMTP_URL' | 'MAIL_FROM'>, providers: Providers): EmailProvider {
+  if (config.EMAIL_PROVIDER === 'none') return new DisabledEmailProvider();
   if (config.EMAIL_PROVIDER === 'smtp') {
     if (!config.SMTP_URL) throw new Error('EMAIL_PROVIDER=smtp needs SMTP_URL');
     return new SmtpEmailProvider(config.SMTP_URL, config.MAIL_FROM);

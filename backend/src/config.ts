@@ -70,8 +70,8 @@ const EnvSchema = z.object({
   SENDING_ENABLED: z.enum(['true', 'false']).default('true'),
   /** Domain used in the Message-ID of outgoing mail. */
   SENDING_DOMAIN: z.string().default('linktuno.example'),
-  /** mock = record only (tests), smtp = deliver through SMTP_URL (Mailpit in dev). Real providers: see ADR-003. */
-  EMAIL_PROVIDER: z.enum(['mock', 'smtp']).default('mock'),
+  /** mock = record only (tests), smtp = deliver through SMTP_URL (Mailpit in dev), none = outreach disabled (demo; needs SENDING_ENABLED=false). Real providers: see ADR-003. */
+  EMAIL_PROVIDER: z.enum(['mock', 'smtp', 'none']).default('mock'),
   DAILY_SEND_CAP: z.coerce.number().int().min(1).default(50),
   /** No recipient is emailed by anyone more than once per this many days. */
   RECIPIENT_COOLDOWN_DAYS: z.coerce.number().int().min(0).default(7),
@@ -98,7 +98,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!cfg.KMS_KEY_ID && cfg.DATA_ENCRYPTION_KEY === DEV_DATA_KEY) problems.push('DATA_ENCRYPTION_KEY must be set');
     if (cfg.FETCH_FIXTURES === 'true') problems.push('FETCH_FIXTURES must not be enabled');
     if (cfg.WEBHOOK_SECRET === DEV_WEBHOOK_SECRET) problems.push('WEBHOOK_SECRET must be set');
-    if (cfg.EMAIL_PROVIDER === 'mock') problems.push('EMAIL_PROVIDER=mock cannot send real mail; configure a real provider');
+    if (cfg.EMAIL_PROVIDER === 'mock') problems.push('EMAIL_PROVIDER=mock cannot send real mail; configure a real provider (or none with SENDING_ENABLED=false)');
+    if (cfg.EMAIL_PROVIDER === 'none' && cfg.SENDING_ENABLED === 'true') problems.push('EMAIL_PROVIDER=none requires SENDING_ENABLED=false');
     if (!cfg.DATABASE_URL) problems.push('DATABASE_URL is required');
     if (!cfg.REDIS_URL) problems.push('REDIS_URL is required');
     if (cfg.GLOBAL_DAILY_SPEND_LIMIT <= 0) problems.push('GLOBAL_DAILY_SPEND_LIMIT must be > 0');
