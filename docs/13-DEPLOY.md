@@ -1,6 +1,6 @@
 # 13 · Deploy: Vercel (web) + Render (API, worker, Postgres, Redis)
 
-The web app runs on **Vercel**. Everything else runs on **Render**, because the worker is a long-running process and Vercel only runs short functions. The browser only talks to the Vercel domain: Next rewrites `/api/*` to the Render API, so cookies stay first-party and no CORS is needed.
+The web app runs on **Vercel**. Everything else runs on **Render**, because background jobs need a long-running process and Vercel only runs short functions. The default `render.yaml` is **free (no card)**: one API service that also runs the jobs (`JOB_MODE=inline`), plus free Postgres and Key Value. A separate paid worker is optional (see the end of `render.yaml`). The browser only talks to the Vercel domain: Next rewrites `/api/*` to the Render API, so cookies stay first-party and no CORS is needed.
 
 ```
 Browser ──> Vercel (Next.js) ──/api/*──> Render: linktuno-api ──> Postgres (Render)
@@ -15,12 +15,12 @@ The default settings deploy a **demo** with **no email setup at all**: results a
 - Nothing else for the demo. (Later, for real emails: an SMTP account such as Brevo. See "Going from demo to real".)
 
 ## Step 1 · Render (backend first)
-1. Render dashboard → **New → Blueprint** → connect GitHub → choose the repo. Render reads `render.yaml` and proposes 4 resources: `linktuno-api` (web), `linktuno-worker` (background worker), `linktuno-db` (Postgres) and `linktuno-redis` (Key Value), all in Singapore.
-2. Render asks for `PUBLIC_URL` for **both** the API and the worker. You don't have the Vercel URL yet, so enter `https://linktuno.vercel.app` in both for now and fix it in Step 3.
-3. Apply. The build runs `npm ci` + `tsup`, the pre-deploy step runs the migrations, and then the API starts. Check `https://linktuno-api.onrender.com/api/health` (use your service URL). It should return `{"ok":true,"mode":"mock"}`.
+1. Render dashboard → **New → Blueprint** → connect GitHub → choose the repo. Render reads `render.yaml` and proposes 3 free resources: `linktuno-api` (web), `linktuno-db` (Postgres) and `linktuno-redis` (Key Value), all in Singapore.
+2. Render asks for `PUBLIC_URL`. You don't have the Vercel URL yet, so enter `https://linktuno.vercel.app` for now and fix it in Step 3.
+3. Apply. The build runs `npm ci` + `tsup`, then the API starts and applies the migrations itself (`AUTO_MIGRATE=true`). Check `https://linktuno-api.onrender.com/api/health` (use your service URL). It should return `{"ok":true,"mode":"mock"}`.
 4. If a service refuses to start, its log lists every bad setting (`Unsafe production config: …`). If the problem is `DATA_ENCRYPTION_KEY`, replace it in the `linktuno-shared` env group with the output of `openssl rand -base64 32`, then redeploy both services.
 
-Plans: the API and worker use `starter`, because background workers are paid-only and free web services sleep. The free Postgres and Key Value are fine for a demo. Upgrade them before real users: free Postgres expires, and free Key Value is not persistent. Check Render's pricing page for current limits.
+Free-plan limits (check Render's pricing page for current ones): the API sleeps after about 15 minutes idle and the next visitor waits about a minute; jobs that were running when it went to sleep are lost (start the analysis again); free Postgres expires after a limited time; free Key Value is not persistent. Fine for a demo. Before real users, move to paid plans with the separate worker (end of `render.yaml`).
 
 ## Step 2 · Vercel (frontend)
 1. Vercel → **Add New → Project** → import the repo.
@@ -31,12 +31,12 @@ Plans: the API and worker use `starter`, because background workers are paid-onl
 If the install fails because the workspace packages (`@linktuno/core`, `@linktuno/shared-types`) are not found, set Install Command to `cd .. && npm ci`.
 
 ## Step 3 · Connect them
-1. In Render, set `PUBLIC_URL` to the exact final Vercel URL (https, no trailing slash) on **both** the API and the worker. Render redeploys them. This value is the only allowed Origin for writes, and it is used in email links. If it is wrong, signup fails with 403.
+1. In Render (linktuno-api → Environment), set `PUBLIC_URL` to the exact final Vercel URL (https, no trailing slash), and on the worker too if you added one. Render redeploys. This value is the only allowed Origin for writes, and it is used in email links. If it is wrong, signup fails with 403.
 2. If you add a custom domain later, update `PUBLIC_URL` again.
 3. Optional Google sign-in: set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the API, with redirect URI `<PUBLIC_URL>/api/auth/callback/google`.
 
 ## Step 4 · Smoke test
-- Open the site, analyse a real domain, and watch the result come in. Requests stuck on "queued" mean the worker is down or `REDIS_URL` differs between API and worker.
+- Open the site, analyse a real domain, and watch the result come in. (With a paid worker: requests stuck on "queued" mean the worker is down or `REDIS_URL` differs between API and worker.)
 - Sign up and log in. No email arrives in demo mode; the verification link is in the API logs.
 - Choose sites, write a message and press Review. The campaign is created; sending is off in demo mode.
 

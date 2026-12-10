@@ -1,6 +1,8 @@
-# Render Blueprint: API + worker + Postgres + Key Value (Redis). The web app runs on Vercel (docs/13-DEPLOY.md).
-# Render → New → Blueprint → pick this repo. Values marked `sync: false` are asked for once, on creation.
-# Default settings = DEMO mode: demo results (PROVIDER_MODE=mock) and outreach sending OFF.
+# Render Blueprint, FREE demo: one API service that also runs the background jobs (JOB_MODE=inline),
+# plus free Postgres and Key Value (Redis). The web app runs on Vercel (docs/13-DEPLOY.md).
+# Render → New → Blueprint → pick this repo. `PUBLIC_URL` is asked for once, on creation.
+# Demo mode: demo results (PROVIDER_MODE=mock), outreach OFF, no email setup.
+# Upgrading to paid (separate worker): see "Upgrade" at the end of this file.
 
 envVarGroups:
   - name: linktuno-shared
@@ -46,15 +48,19 @@ services:
     name: linktuno-api
     runtime: node
     region: singapore
-    plan: starter
+    plan: free # sleeps after ~15 min idle; the first request then takes about a minute
     buildCommand: npm ci --include=dev && npm run build -w backend
-    preDeployCommand: npm run migrate -w @linktuno/db
     startCommand: npm run start -w backend
     healthCheckPath: /api/health
     envVars:
       - fromGroup: linktuno-shared
       - key: HOST
         value: 0.0.0.0
+      # Free plan: no separate worker, so jobs run inside the API and it applies migrations on boot.
+      - key: JOB_MODE
+        value: inline
+      - key: AUTO_MIGRATE
+        value: "true"
       # Browser -> Vercel rewrite -> Render load balancer -> API
       - key: TRUST_PROXY_HOPS
         value: "2"
@@ -63,22 +69,6 @@ services:
       - key: REDIS_URL
         fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
       - key: PUBLIC_URL # the Vercel URL, e.g. https://linktuno.vercel.app (no trailing slash)
-        sync: false
-
-  - type: worker
-    name: linktuno-worker
-    runtime: node
-    region: singapore
-    plan: starter
-    buildCommand: npm ci --include=dev && npm run build -w backend
-    startCommand: npm run start:worker -w backend
-    envVars:
-      - fromGroup: linktuno-shared
-      - key: DATABASE_URL
-        fromDatabase: { name: linktuno-db, property: connectionString }
-      - key: REDIS_URL
-        fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
-      - key: PUBLIC_URL # same value as the API
         sync: false
 
   - type: keyvalue
@@ -93,3 +83,22 @@ databases:
     region: singapore
     plan: free # free Postgres expires after a limited time on Render: upgrade before real users
     databaseName: linktuno
+
+# Upgrade (paid, needs a card): set the API to `plan: starter`, replace JOB_MODE/AUTO_MIGRATE with
+# `preDeployCommand: npm run migrate -w @linktuno/db`, and add this worker service:
+#
+#   - type: worker
+#     name: linktuno-worker
+#     runtime: node
+#     region: singapore
+#     plan: starter
+#     buildCommand: npm ci --include=dev && npm run build -w backend
+#     startCommand: npm run start:worker -w backend
+#     envVars:
+#       - fromGroup: linktuno-shared
+#       - key: DATABASE_URL
+#         fromDatabase: { name: linktuno-db, property: connectionString }
+#       - key: REDIS_URL
+#         fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
+#       - key: PUBLIC_URL # same value as the API
+#         sync: false
