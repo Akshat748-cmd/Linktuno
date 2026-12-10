@@ -1,0 +1,129 @@
+import type {
+  AnalysisView,
+  ApiErrorBody,
+  ClaimAnalysisResponse,
+  CampaignView,
+  CreateAnalysisResponse,
+  CreateCampaignResponse,
+  DomainView,
+  ProfileView,
+  TargetsPage,
+  SessionResponse,
+  UserView,
+} from '@linktuno/shared-types';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}, token?: string | null): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: {
+        ...(init.body ? { 'content-type': 'application/json' } : {}),
+        ...(token ? { 'x-claim-token': token } : {}),
+      },
+      cache: 'no-store',
+    });
+  } catch {
+    throw new ApiError(0, 'NETWORK', "Can't reach the server. Check your connection.");
+  }
+  if (!res.ok) {
+    let body: ApiErrorBody | null = null;
+    try {
+      body = (await res.json()) as ApiErrorBody;
+    } catch {
+      /* non-JSON error */
+    }
+    if (res.status === 429 && !body?.error?.message)
+      throw new ApiError(429, 'RATE_LIMITED', 'Too many requests. Please wait a bit and try again.');
+    throw new ApiError(res.status, body?.error?.code ?? 'ERROR', body?.error?.message ?? 'Something went wrong.');
+  }
+  return (await res.json()) as T;
+}
+
+export const createAnalysis = (url: string, captchaToken?: string) =>
+  request<CreateAnalysisResponse>('/api/analyses', { method: 'POST', body: JSON.stringify({ url, captchaToken }) });
+
+export const getAnalysis = (id: string, token?: string | null) => request<AnalysisView>(`/api/analyses/${id}`, {}, token);
+
+export const setCategory = (id: string, token: string | null, category: string) =>
+  request<{ ok: true }>(`/api/analyses/${id}/category`, { method: 'POST', body: JSON.stringify({ category }) }, token);
+
+export const claimAnalysis = (id: string, claimToken: string) =>
+  request<ClaimAnalysisResponse>(`/api/analyses/${id}/claim`, {
+    method: 'POST',
+    body: JSON.stringify({ claimToken }),
+  });
+
+const json = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
+
+interface AuthResult {
+  user: UserView;
+}
+
+export const signup = async (email: string, password: string): Promise<AuthResult> => {
+  const name = email.split('@')[0] || 'User';
+  await request('/api/auth/sign-up/email', json({ email, password, name, callbackURL: '/' }));
+  return getMe().then((r) => ({ user: r.user as UserView }));
+};
+
+export const login = async (email: string, password: string): Promise<AuthResult> => {
+  await request('/api/auth/sign-in/email', json({ email, password }));
+  return getMe().then((r) => ({ user: r.user as UserView }));
+};
+
+export const logout = () => request<unknown>('/api/auth/sign-out', json({}));
+
+export const requestPasswordReset = (email: string) =>
+  request<unknown>('/api/auth/request-password-reset', json({ email, redirectTo: '/reset-password' }));
+
+export const resetPassword = (newPassword: string, token: string) =>
+  request<unknown>('/api/auth/reset-password', json({ newPassword, token }));
+
+export const resendVerification = (email: string) =>
+  request<unknown>('/api/auth/send-verification-email', json({ email, callbackURL: '/' }));
+
+export const getProviders = () => request<{ google: boolean }>('/api/auth/providers');
+
+export const startGoogle = async () => {
+  const res = await request<{ url?: string }>('/api/auth/sign-in/social', json({ provider: 'google', callbackURL: '/' }));
+  if (res.url) window.location.assign(res.url);
+};
+
+export const getMe = () => request<SessionResponse>('/api/auth/me');
+
+export const getTargets = (id: string, page: number) => request<TargetsPage>(`/api/analyses/${id}/targets?page=${page}`);
+
+export const getProfile = () => request<ProfileView>('/api/me');
+
+export const updateProfile = (patch: { senderName?: string | null; senderAddress?: string | null }) =>
+  request<ProfileView>('/api/me', { method: 'PATCH', body: JSON.stringify(patch) });
+
+export const listDomains = () => request<{ domains: DomainView[] }>('/api/domains');
+
+export const addDomain = (domain: string) => request<DomainView>('/api/domains', json({ domain }));
+
+export const verifyDomain = (id: string) => request<{ verified: true; domain: DomainView }>(`/api/domains/${id}/verify`, json({}));
+
+export const createCampaign = (body: unknown) => request<CreateCampaignResponse>('/api/campaigns', json(body));
+
+export const sendCampaign = (id: string) =>
+  request<{ queued: number; skipped: number; remaining: number; campaign: CampaignView | null }>(`/api/campaigns/${id}/send`, json({}));
+
+export const getCampaign = (id: string) => request<CampaignView>(`/api/campaigns/${id}`);
+
+export const getUnsubscribeInfo = (token: string) =>
+  request<{ domain: string; alreadyUnsubscribed: boolean }>(`/api/unsubscribe/${encodeURIComponent(token)}`);
+
+export const confirmUnsubscribe = (token: string) => request<{ ok: true }>(`/api/unsubscribe/${encodeURIComponent(token)}`, json({}));

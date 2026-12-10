@@ -1,0 +1,71 @@
+import pino from 'pino';
+import { createProviders } from '@linktuno/providers';
+import { AnalysisPipeline } from './analysis/runner';
+import { SendPipeline } from './campaigns/send-pipeline';
+import { createEmailProvider } from './infra/email-provider';
+import { loadConfig } from './config';
+import { createFetcher, createInfra } from './infra/bootstrap';
+import { createQueues } from './queue/queues';
+import { startWorkers } from './queue/worker';
+
+const config = loadConfig();
+const log = pino({ level: config.LOG_LEVEL, name: 'worker' });
+
+if (!config.REDIS_URL || !config.DATABASE_URL) {
+  log.fatal('The worker needs REDIS_URL and DATABASE_URL (it shares state with the API through them).');
+  process.exit(1);
+}
+
+const infra = await createInfra(config);
+const queues = createQueues({ redisUrl: config.REDIS_URL, prefix: config.QUEUE_PREFIX, backoffMs: config.QUEUE_BACKOFF_MS });
+const fetcher = createFetcher(config, infra);
+const providers = createProviders(config);
+const sendPipeline = new SendPipeline({
+  campaigns: infra.campaigns,
+  analyses: infra.store,
+  accounts: infra.accounts,
+  email: createEmailProvider(config, providers),
+  config,
+  log,
+});
+const pipeline = new AnalysisPipeline({
+  store: infra.store,
+  providers,
+  fetcher,
+  stepDelayMs: config.STEP_DELAY_MS,
+  spend: infra.spend,
+  log,
+});
+
+const workers = await startWorkers({
+  queues,
+  pipeline,
+  sendPipeline,
+  campaigns: infra.campaigns,
+  sendRatePerSecond: config.SEND_RATE_PER_SECOND,
+  store: infra.store,
+  accounts: infra.accounts,
+  fetcher,
+  ...(infra.handle ? { db: infra.handle.db } : {}),
+  concurrency: config.WORKER_CONCURRENCY,
+  cleanupIntervalMinutes: config.CLEANUP_INTERVAL_MINUTES,
+  log,
+});
+log.info({ concurrency: config.WORKER_CONCURRENCY, prefix: config.QUEUE_PREFIX }, 'worker started');
+
+let shuttingDown = false;
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info('worker shutting down: finishing in-flight jobs');
+    void workers
+      .close()
+      .then(async () => {
+        await queues.close();
+        infra.redis?.disconnect();
+        await infra.handle?.close();
+      })
+      .finally(() => process.exit(0));
+  });
+}

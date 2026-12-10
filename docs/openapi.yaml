@@ -1,0 +1,378 @@
+openapi: 3.1.0
+info:
+  title: Linktuno API
+  version: 0.2.0
+  description: |
+    First-party API for the Linktuno web app. Endpoints marked `x-status: todo` are specified but not yet implemented.
+    Contact emails are never present in any response.
+servers:
+  - url: http://localhost:3000
+    description: Local (frontend origin proxies /api to the backend on :4000)
+security: []
+tags:
+  - { name: system }
+  - { name: analyses }
+  - { name: auth }
+  - { name: profile }
+  - { name: domains }
+  - { name: campaigns }
+  - { name: public }
+paths:
+  /api/health:
+    get:
+      tags: [system]
+      summary: Liveness
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean }, mode: { type: string, enum: [mock, live] } } }
+  /api/validate-url:
+    post:
+      tags: [analyses]
+      summary: Validate and normalise a URL
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ValidateUrlRequest' } } }
+      responses:
+        '200': { description: Result, content: { application/json: { schema: { $ref: '#/components/schemas/ValidateUrlResponse' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/analyses:
+    post:
+      tags: [analyses]
+      summary: Start an analysis
+      description: Anonymous callers must pass a CAPTCHA token (live mode) and receive a one-time `claimToken`.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateAnalysisRequest' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/CreateAnalysisResponse' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/analyses/{id}:
+    get:
+      tags: [analyses]
+      summary: Analysis status and (limited) results
+      security: [{ claimToken: [] }, { session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: View, content: { application/json: { schema: { $ref: '#/components/schemas/AnalysisView' } } } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/analyses/{id}/category:
+    post:
+      tags: [analyses]
+      summary: Choose a category when the analysis needs one
+      security: [{ claimToken: [] }, { session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [category], properties: { category: { type: string } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/analyses/{id}/claim:
+    post:
+      tags: [analyses]
+      summary: Attach an anonymous analysis to the logged-in user (atomic, single use)
+      security: [{ session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [claimToken], properties: { claimToken: { type: string } } } } }
+      responses:
+        '200': { description: Claimed, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/analyses/{id}/targets:
+    get:
+      tags: [analyses]
+      x-status: todo
+      summary: Paginated targets (20 per page), no emails
+      security: [{ session: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Id' }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+      responses:
+        '200':
+          description: Page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  targets: { type: array, items: { $ref: '#/components/schemas/TargetView' } }
+                  total: { type: integer }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/auth/signup:
+    post:
+      tags: [auth]
+      summary: Create account
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Credentials' } } } }
+      responses:
+        '200': { description: Signed up (session cookie set), content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Credentials' } } } }
+      responses:
+        '200': { description: Logged in (session cookie set), content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Log out
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+  /api/auth/me:
+    get:
+      tags: [auth]
+      summary: Current user or null
+      responses:
+        '200': { description: Session, content: { application/json: { schema: { $ref: '#/components/schemas/SessionResponse' } } } }
+  /api/me:
+    get:
+      tags: [profile]
+      x-status: todo
+      summary: Profile
+      security: [{ session: [] }]
+      responses:
+        '200': { description: Profile, content: { application/json: { schema: { $ref: '#/components/schemas/Profile' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [profile]
+      x-status: todo
+      summary: Update sender name and address
+      security: [{ session: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Profile' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Profile' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/domains:
+    post:
+      tags: [domains]
+      x-status: todo
+      summary: Register a domain for verification
+      security: [{ session: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string } } } } } }
+      responses:
+        '200':
+          description: Token and methods
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  domainId: { type: string, format: uuid }
+                  verifyToken: { type: string }
+                  methods: { type: array, items: { type: string, enum: [meta, well-known] } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/domains/{id}/verify:
+    post:
+      tags: [domains]
+      x-status: todo
+      summary: Check ownership
+      security: [{ session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Result, content: { application/json: { schema: { type: object, properties: { verified: { type: boolean } } } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /api/campaigns:
+    post:
+      tags: [campaigns]
+      x-status: todo
+      summary: Create a draft campaign
+      security: [{ session: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CreateCampaignRequest' } } } }
+      responses:
+        '200': { description: Created, content: { application/json: { schema: { type: object, properties: { campaignId: { type: string, format: uuid }, preview: { type: string } } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /api/campaigns/{id}/send:
+    post:
+      tags: [campaigns]
+      x-status: todo
+      summary: Reserve quota and enqueue (atomic, idempotent)
+      security: [{ session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Queued, content: { application/json: { schema: { type: object, properties: { queued: { type: integer }, skipped: { type: integer } } } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429':
+          description: Daily cap exceeded
+          content: { application/json: { schema: { type: object, properties: { error: { $ref: '#/components/schemas/ErrorBody' }, remaining: { type: integer } } } } }
+  /api/campaigns/{id}:
+    get:
+      tags: [campaigns]
+      x-status: todo
+      summary: Campaign status with counts per status
+      security: [{ session: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Campaign, content: { application/json: { schema: { $ref: '#/components/schemas/CampaignView' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /u/{token}:
+    get:
+      tags: [public]
+      x-status: todo
+      summary: Unsubscribe confirmation page (no state change)
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: HTML confirm page }
+        '404': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [public]
+      x-status: todo
+      summary: One-click unsubscribe (idempotent)
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/webhooks/email:
+    post:
+      tags: [public]
+      x-status: todo
+      summary: Provider events (bounce, complaint, delivery)
+      description: Signature is verified; replays are no-ops.
+      responses:
+        '200': { description: Accepted }
+        '401': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: linktuno_session }
+    claimToken: { type: apiKey, in: header, name: X-Claim-Token }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: '#/components/schemas/ErrorBody' } } }
+  schemas:
+    Ok: { type: object, properties: { ok: { type: boolean, const: true } } }
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties: { code: { type: string }, message: { type: string }, reason: { type: string } }
+    ValidateUrlRequest: { type: object, required: [url], properties: { url: { type: string, maxLength: 4096 } } }
+    ValidateUrlResponse:
+      type: object
+      required: [valid]
+      properties:
+        valid: { type: boolean }
+        normalizedUrl: { type: string }
+        analysedDomain: { type: string }
+        reason: { type: string }
+        message: { type: string }
+    CreateAnalysisRequest:
+      type: object
+      required: [url]
+      properties: { url: { type: string, maxLength: 4096 }, captchaToken: { type: string } }
+    CreateAnalysisResponse:
+      type: object
+      required: [analysisId, claimToken]
+      properties: { analysisId: { type: string, format: uuid }, claimToken: { type: string } }
+    TargetView:
+      type: object
+      description: Never contains an email address.
+      properties:
+        id: { type: string, format: uuid }
+        domain: { type: string }
+        title: { type: string }
+        nicheLabel: { type: string }
+        category: { type: string }
+        categoryLabel: { type: string }
+        metrics: { type: object, additionalProperties: { oneOf: [{ type: number }, { type: string }] } }
+        acceptsGuestPosts: { type: [boolean, 'null'] }
+        contactAvailable: { type: boolean }
+        contactSource: { type: [string, 'null'] }
+    AnalysisView:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, running, needs_category, done, failed] }
+        step: { type: [string, 'null'], enum: [fetching_site, detecting_niche, finding_competitors, finding_contacts, null] }
+        inputUrl: { type: string }
+        analysedDomain: { type: string }
+        redirectedFrom: { type: [string, 'null'] }
+        niche: { type: [string, 'null'] }
+        category: { type: [string, 'null'] }
+        categoryLabel: { type: [string, 'null'] }
+        needsCategory: { type: boolean }
+        error:
+          type: [object, 'null']
+          properties: { code: { type: string, enum: [UNREACHABLE, BOT_BLOCKED, JS_ONLY, INTERNAL] }, message: { type: string } }
+        competitors: { type: array, items: { $ref: '#/components/schemas/TargetView' }, description: 'Max 3 unless unlocked by the owner' }
+        totalFound: { type: integer }
+        unlocked: { type: boolean }
+        demoData: { type: boolean }
+    Credentials:
+      type: object
+      required: [email, password]
+      properties: { email: { type: string, format: email, maxLength: 320 }, password: { type: string, minLength: 8, maxLength: 128 } }
+    UserView: { type: object, properties: { id: { type: string, format: uuid }, email: { type: string, format: email } } }
+    AuthResponse: { type: object, properties: { user: { $ref: '#/components/schemas/UserView' } } }
+    SessionResponse: { type: object, properties: { user: { oneOf: [{ $ref: '#/components/schemas/UserView' }, { type: 'null' }] } } }
+    Profile: { type: object, properties: { senderName: { type: string, maxLength: 120 }, senderAddress: { type: string, maxLength: 300 } } }
+    CreateCampaignRequest:
+      type: object
+      required: [analysisId, currency, targets, categoryDefaults, linkExchange, template]
+      properties:
+        analysisId: { type: string, format: uuid }
+        currency: { type: string, enum: [INR, USD] }
+        targets:
+          type: array
+          items:
+            type: object
+            required: [targetId]
+            properties: { targetId: { type: string, format: uuid }, price: { type: [string, number, 'null'] } }
+        categoryDefaults: { type: object, additionalProperties: { type: [string, number] } }
+        linkExchange:
+          type: object
+          properties: { enabled: { type: boolean }, urls: { type: array, maxItems: 3, items: { type: string, format: uri } } }
+        template:
+          type: object
+          required: [subject, body]
+          properties: { subject: { type: string, maxLength: 150 }, body: { type: string, maxLength: 3000 } }
+    CampaignView:
+      type: object
+      properties:
+        campaign: { type: object }
+        counts: { type: object, additionalProperties: { type: integer } }
+        targets:
+          type: array
+          items:
+            type: object
+            properties:
+              domain: { type: string }
+              price: { type: string }
+              status: { type: string, enum: [queued, sending, sent, bounced, failed, skipped_suppressed, skipped_recent, skipped_duplicate] }

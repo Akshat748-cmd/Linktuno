@@ -1,0 +1,252 @@
+import { randomBytes } from 'node:crypto';
+import { hashEmail } from '@linktuno/core/server';
+import { schema, type Db } from '@linktuno/db';
+import type { EnvelopeCipher } from '../infra/keys';
+import type { AnalysisErrorCode, AnalysisStatusValue, AnalysisStep } from '@linktuno/shared-types';
+import { and, asc, count, eq, gt, gte, isNull, lt, lte, sql } from 'drizzle-orm';
+import {
+  CLAIM_TTL_MS,
+  hashClaimToken,
+  UNCLAIMED_RETENTION_MS,
+  type AnalysisStore,
+  type CachedAnalysis,
+  type PurgeResult,
+  type StoredAnalysis,
+  type StoredTarget,
+} from '../store';
+
+const { analyses, targets, domainCache, campaigns } = schema;
+type AnalysisRow = typeof analyses.$inferSelect;
+type TargetRow = typeof targets.$inferSelect;
+type NewTarget = Omit<StoredTarget, 'id' | 'analysisId'>;
+
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DRAFT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+/** Arbitrary constant: only one instance runs the retention job at a time. */
+const PURGE_LOCK_ID = 727_001;
+
+export interface PgStoreOptions {
+  db: Db;
+  /** Envelope cipher for contact emails at rest (KMS-wrapped data keys). */
+  cipher: EnvelopeCipher;
+  /** HMAC secret for contact_email_hash. */
+  hashSecret: string;
+}
+
+export class PgAnalysisStore implements AnalysisStore {
+  private readonly db: Db;
+  private readonly cipher: EnvelopeCipher;
+  private readonly hashSecret: string;
+
+  constructor(opts: PgStoreOptions) {
+    this.db = opts.db;
+    this.cipher = opts.cipher;
+    this.hashSecret = opts.hashSecret;
+  }
+
+  async create(input: { inputUrl: string; analysedDomain: string; ipHash: string | null; userId?: string | null }) {
+    const claimToken = randomBytes(32).toString('base64url');
+    const anonymous = !input.userId;
+    const [row] = await this.db
+      .insert(analyses)
+      .values({
+        userId: input.userId ?? null,
+        claimTokenHash: anonymous ? hashClaimToken(claimToken) : null,
+        claimExpiresAt: anonymous ? new Date(Date.now() + CLAIM_TTL_MS) : null,
+        inputUrl: input.inputUrl,
+        analysedDomain: input.analysedDomain,
+        ipHash: input.ipHash,
+      })
+      .returning();
+    if (!row) throw new Error('insert failed');
+    return { analysis: await this.toAnalysis(row, []), claimToken };
+  }
+
+  async get(id: string) {
+    const [row] = await this.db.select().from(analyses).where(eq(analyses.id, id)).limit(1);
+    if (!row) return null;
+    const trows = await this.db.select().from(targets).where(eq(targets.analysisId, id)).orderBy(asc(targets.position));
+    return await this.toAnalysis(row, trows);
+  }
+
+  async update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>) {
+    const set: Partial<typeof analyses.$inferInsert> = {};
+    if (patch.status !== undefined) set.status = patch.status;
+    if (patch.step !== undefined) set.step = patch.step;
+    if (patch.error !== undefined) set.error = patch.error;
+    if (patch.niche !== undefined) set.niche = patch.niche;
+    if (patch.category !== undefined) set.category = patch.category;
+    if (patch.redirectedFrom !== undefined) set.redirectedFrom = patch.redirectedFrom;
+    if (patch.analysedDomain !== undefined) set.analysedDomain = patch.analysedDomain;
+    if (Object.keys(set).length === 0) return;
+    await this.db.update(analyses).set(set).where(eq(analyses.id, id));
+  }
+
+  async setTargets(id: string, list: NewTarget[]) {
+    await this.db.transaction(async (tx) => {
+      await tx.delete(targets).where(eq(targets.analysisId, id));
+      if (list.length === 0) return;
+      await tx.insert(targets).values(await Promise.all(list.map((t, i) => this.toInsert(id, t, i))));
+    });
+  }
+
+  async updateTargetContact(
+    analysisId: string,
+    targetId: string,
+    patch: Pick<StoredTarget, 'contactEmail' | 'contactSource' | 'contactStatus'>,
+  ) {
+    await this.db
+      .update(targets)
+      .set({ ...(await this.contactColumns(patch.contactEmail)), contactSource: patch.contactSource, contactStatus: patch.contactStatus })
+      .where(and(eq(targets.id, targetId), eq(targets.analysisId, analysisId)));
+  }
+
+  async claim(id: string, userId: string, claimTokenHash: string) {
+    // One statement: concurrent callers race on the row lock and exactly one matches the WHERE clause.
+    const res = await this.db
+      .update(analyses)
+      .set({ userId, claimTokenHash: null, claimExpiresAt: null })
+      .where(
+        and(
+          eq(analyses.id, id),
+          isNull(analyses.userId),
+          eq(analyses.claimTokenHash, claimTokenHash),
+          gt(analyses.claimExpiresAt, sql`now()`),
+        ),
+      )
+      .returning({ id: analyses.id });
+    return res.length === 1;
+  }
+
+  async setCategoryIfAwaiting(id: string, category: string) {
+    const res = await this.db
+      .update(analyses)
+      .set({ category, status: 'running' })
+      .where(and(eq(analyses.id, id), eq(analyses.status, 'needs_category')))
+      .returning({ id: analyses.id });
+    return res.length === 1;
+  }
+
+  async countCreatedSince(userId: string, since: Date) {
+    const [row] = await this.db
+      .select({ n: count() })
+      .from(analyses)
+      .where(and(eq(analyses.userId, userId), gte(analyses.createdAt, since)));
+    return row?.n ?? 0;
+  }
+
+  async getCache(domain: string): Promise<CachedAnalysis | null> {
+    const [row] = await this.db.select().from(domainCache).where(eq(domainCache.domain, domain)).limit(1);
+    if (!row) return null;
+    if (row.expiresAt.getTime() <= Date.now()) return null;
+    const p = row.payload as { niche: string; category: string; targets: Array<NewTarget & { contactEmailEnc?: string | null }> };
+    return {
+      niche: p.niche,
+      category: p.category,
+      expiresAt: row.expiresAt.getTime(),
+      targets: await Promise.all(
+        p.targets.map(async ({ contactEmailEnc, ...t }) => ({
+          ...t,
+          contactEmail: contactEmailEnc ? await this.cipher.decrypt(Buffer.from(contactEmailEnc, 'base64')) : null,
+        })),
+      ),
+    };
+  }
+
+  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>) {
+    // Contact emails inside the cached payload are encrypted too.
+    const payload = {
+      niche: value.niche,
+      category: value.category,
+      targets: await Promise.all(
+        value.targets.map(async ({ contactEmail, ...t }) => ({
+          ...t,
+          contactEmailEnc: contactEmail ? (await this.cipher.encrypt(contactEmail)).toString('base64') : null,
+        })),
+      ),
+    };
+    const expiresAt = new Date(Date.now() + CACHE_TTL_MS);
+    await this.db
+      .insert(domainCache)
+      .values({ domain, payload, expiresAt })
+      .onConflictDoUpdate({ target: domainCache.domain, set: { payload, expiresAt } });
+  }
+
+  async purgeExpired(now: Date = new Date()): Promise<PurgeResult> {
+    return this.db.transaction(async (tx) => {
+      const lock = await tx.execute(sql`select pg_try_advisory_xact_lock(${PURGE_LOCK_ID}) as locked`);
+      if (!(lock.rows[0] as { locked: boolean } | undefined)?.locked) return { analyses: 0, cache: 0, drafts: 0 };
+
+      const a = await tx
+        .delete(analyses)
+        .where(and(isNull(analyses.userId), lt(analyses.createdAt, new Date(now.getTime() - UNCLAIMED_RETENTION_MS))))
+        .returning({ id: analyses.id });
+      const c = await tx.delete(domainCache).where(lte(domainCache.expiresAt, now)).returning({ d: domainCache.domain });
+      const d = await tx
+        .delete(campaigns)
+        .where(and(eq(campaigns.status, 'draft'), lt(campaigns.createdAt, new Date(now.getTime() - DRAFT_RETENTION_MS))))
+        .returning({ id: campaigns.id });
+      return { analyses: a.length, cache: c.length, drafts: d.length };
+    });
+  }
+
+  // ───────── mapping ─────────
+
+  private async contactColumns(email: string | null) {
+    if (!email) return { contactEmailEnc: null, contactEmailHash: null, hashKid: null };
+    const { hash, kid } = hashEmail(email, this.hashSecret);
+    return { contactEmailEnc: await this.cipher.encrypt(email), contactEmailHash: hash, hashKid: kid };
+  }
+
+  private async toInsert(analysisId: string, t: NewTarget, position: number): Promise<typeof targets.$inferInsert> {
+    return {
+      analysisId,
+      position,
+      domain: t.domain,
+      title: t.title,
+      nicheLabel: t.nicheLabel,
+      category: t.category,
+      metrics: t.metrics,
+      acceptsGuestPosts: t.acceptsGuestPosts,
+      contactSource: t.contactSource,
+      contactStatus: t.contactStatus,
+      ...(await this.contactColumns(t.contactEmail)),
+    };
+  }
+
+  private async toTarget(r: TargetRow): Promise<StoredTarget> {
+    return {
+      id: r.id,
+      analysisId: r.analysisId,
+      domain: r.domain,
+      title: r.title,
+      nicheLabel: r.nicheLabel,
+      category: r.category,
+      metrics: (r.metrics ?? {}) as Record<string, number | string>,
+      acceptsGuestPosts: r.acceptsGuestPosts,
+      contactEmail: r.contactEmailEnc ? await this.cipher.decrypt(r.contactEmailEnc) : null,
+      contactSource: r.contactSource,
+      contactStatus: r.contactStatus,
+    };
+  }
+
+  private async toAnalysis(r: AnalysisRow, trows: TargetRow[]): Promise<StoredAnalysis> {
+    return {
+      id: r.id,
+      userId: r.userId,
+      claimTokenHash: r.claimTokenHash,
+      claimExpiresAt: r.claimExpiresAt,
+      inputUrl: r.inputUrl,
+      analysedDomain: r.analysedDomain,
+      redirectedFrom: r.redirectedFrom,
+      niche: r.niche,
+      category: r.category,
+      status: r.status as AnalysisStatusValue,
+      step: (r.step ?? null) as AnalysisStep | null,
+      error: (r.error ?? null) as { code: AnalysisErrorCode; message: string } | null,
+      ipHash: r.ipHash,
+      createdAt: r.createdAt,
+      targets: await Promise.all(trows.map((t) => this.toTarget(t))),
+    };
+  }
+}

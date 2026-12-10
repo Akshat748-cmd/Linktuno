@@ -1,0 +1,199 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { AnalysisErrorCode, AnalysisStatusValue, AnalysisStep } from '@linktuno/shared-types';
+
+export interface StoredTarget {
+  id: string;
+  analysisId: string;
+  domain: string;
+  title: string;
+  nicheLabel: string;
+  category: string;
+  metrics: Record<string, number | string>;
+  acceptsGuestPosts: boolean | null;
+  /** Never leaves the backend. Encrypted at rest in the Postgres implementation. */
+  contactEmail: string | null;
+  contactSource: string | null;
+  contactStatus: 'pending' | 'found' | 'none' | 'error';
+}
+
+export interface StoredAnalysis {
+  id: string;
+  userId: string | null;
+  claimTokenHash: string | null;
+  claimExpiresAt: Date | null;
+  inputUrl: string;
+  analysedDomain: string;
+  redirectedFrom: string | null;
+  niche: string | null;
+  category: string | null;
+  status: AnalysisStatusValue;
+  step: AnalysisStep | null;
+  error: { code: AnalysisErrorCode; message: string } | null;
+  ipHash: string | null;
+  createdAt: Date;
+  targets: StoredTarget[];
+}
+
+export interface CachedAnalysis {
+  niche: string;
+  category: string;
+  targets: Omit<StoredTarget, 'id' | 'analysisId'>[];
+  expiresAt: number;
+}
+
+/** Persistence port. The in-memory version below is for dev/tests; Postgres implements the same interface. */
+export interface AnalysisStore {
+  create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }): Promise<{ analysis: StoredAnalysis; claimToken: string }>;
+  get(id: string): Promise<StoredAnalysis | null>;
+  update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>): Promise<void>;
+  setTargets(id: string, targets: Omit<StoredTarget, 'id' | 'analysisId'>[]): Promise<void>;
+  updateTargetContact(
+    analysisId: string,
+    targetId: string,
+    patch: Pick<StoredTarget, 'contactEmail' | 'contactSource' | 'contactStatus'>,
+  ): Promise<void>;
+  /**
+   * Atomic: only succeeds while the analysis is unclaimed, the token hash matches and it has not expired.
+   * Clears claimTokenHash + claimExpiresAt. Exactly one concurrent caller can win.
+   */
+  claim(id: string, userId: string, claimTokenHash: string): Promise<boolean>;
+  /** Analyses created by a user since `since` (logged-in daily limit). */
+  countCreatedSince(userId: string, since: Date): Promise<number>;
+  /** Retention: unclaimed anonymous analyses > 7 days, expired cache rows, stale drafts. Returns rows removed. */
+  purgeExpired(now?: Date): Promise<PurgeResult>;
+  /** Atomic: only succeeds while status === 'needs_category'. */
+  setCategoryIfAwaiting(id: string, category: string): Promise<boolean>;
+  getCache(domain: string): Promise<CachedAnalysis | null>;
+  putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>): Promise<void>;
+}
+
+export interface PurgeResult {
+  analyses: number;
+  cache: number;
+  drafts: number;
+}
+
+export const UNCLAIMED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function hashClaimToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export function claimTokenMatches(analysis: StoredAnalysis, token: string | undefined): boolean {
+  if (!token || !analysis.claimTokenHash || !analysis.claimExpiresAt) return false;
+  if (analysis.claimExpiresAt.getTime() <= Date.now()) return false;
+  const a = Buffer.from(hashClaimToken(token), 'hex');
+  const b = Buffer.from(analysis.claimTokenHash, 'hex');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export class InMemoryAnalysisStore implements AnalysisStore {
+  private readonly analyses = new Map<string, StoredAnalysis>();
+  private readonly cache = new Map<string, CachedAnalysis>();
+
+  async create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }) {
+    const claimToken = randomBytes(32).toString('base64url');
+    const analysis: StoredAnalysis = {
+      id: randomUUID(),
+      userId: input.userId ?? null,
+      claimTokenHash: input.userId ? null : hashClaimToken(claimToken),
+      claimExpiresAt: input.userId ? null : new Date(Date.now() + CLAIM_TTL_MS),
+      inputUrl: input.inputUrl,
+      analysedDomain: input.analysedDomain,
+      redirectedFrom: null,
+      niche: null,
+      category: null,
+      status: 'queued',
+      step: null,
+      error: null,
+      ipHash: input.ipHash,
+      createdAt: new Date(),
+      targets: [],
+    };
+    this.analyses.set(analysis.id, analysis);
+    return { analysis, claimToken };
+  }
+
+  async get(id: string) {
+    return this.analyses.get(id) ?? null;
+  }
+
+  async update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>) {
+    const a = this.analyses.get(id);
+    if (a) Object.assign(a, patch);
+  }
+
+  async setTargets(id: string, targets: Omit<StoredTarget, 'id' | 'analysisId'>[]) {
+    const a = this.analyses.get(id);
+    if (a) a.targets = targets.map((t) => ({ ...t, id: randomUUID(), analysisId: id }));
+  }
+
+  async updateTargetContact(
+    analysisId: string,
+    targetId: string,
+    patch: Pick<StoredTarget, 'contactEmail' | 'contactSource' | 'contactStatus'>,
+  ) {
+    const a = this.analyses.get(analysisId);
+    const t = a?.targets.find((item) => item.id === targetId);
+    if (t) Object.assign(t, patch);
+  }
+
+  async claim(id: string, userId: string, claimTokenHash: string) {
+    const a = this.analyses.get(id);
+    if (!a || a.userId !== null) return false;
+    if (a.claimTokenHash !== claimTokenHash) return false;
+    if (!a.claimExpiresAt || a.claimExpiresAt.getTime() <= Date.now()) return false;
+    a.userId = userId;
+    a.claimTokenHash = null;
+    a.claimExpiresAt = null;
+    return true;
+  }
+
+  async setCategoryIfAwaiting(id: string, category: string) {
+    const a = this.analyses.get(id);
+    if (!a || a.status !== 'needs_category') return false;
+    a.category = category;
+    a.status = 'running';
+    return true;
+  }
+
+  async countCreatedSince(userId: string, since: Date) {
+    let n = 0;
+    for (const a of this.analyses.values()) if (a.userId === userId && a.createdAt >= since) n += 1;
+    return n;
+  }
+
+  async purgeExpired(now: Date = new Date()): Promise<PurgeResult> {
+    let analyses = 0;
+    for (const [id, a] of this.analyses) {
+      if (a.userId === null && now.getTime() - a.createdAt.getTime() > UNCLAIMED_RETENTION_MS) {
+        this.analyses.delete(id);
+        analyses += 1;
+      }
+    }
+    let cache = 0;
+    for (const [d, c] of this.cache) {
+      if (c.expiresAt <= now.getTime()) {
+        this.cache.delete(d);
+        cache += 1;
+      }
+    }
+    return { analyses, cache, drafts: 0 };
+  }
+
+  async getCache(domain: string) {
+    const hit = this.cache.get(domain);
+    if (!hit) return null;
+    if (hit.expiresAt <= Date.now()) {
+      this.cache.delete(domain);
+      return null;
+    }
+    return hit;
+  }
+
+  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>) {
+    this.cache.set(domain, { ...value, expiresAt: Date.now() + CACHE_TTL_MS });
+  }
+}
