@@ -16,6 +16,11 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().default(4000),
   HOST: z.string().default('127.0.0.1'),
   LOG_LEVEL: z.string().default('info'),
+  /**
+   * Production only: how many proxies in front of the API to trust for the client IP (X-Forwarded-For).
+   * 1 = one load balancer. Vercel rewrite -> Render load balancer = 2. Too high lets clients spoof their IP.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
   /** Public origin of the web app (cookies, auth links, CSRF trusted origin). */
   PUBLIC_URL: z.string().url().default('http://localhost:3000'),
 

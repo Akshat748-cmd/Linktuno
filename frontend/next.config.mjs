@@ -16,7 +16,8 @@ const csp = [
 
 const nextConfig = {
   // Production builds use their own folder so `npm run build` can never corrupt a running `next dev` (.next).
-  distDir: process.env.NEXT_DIST_DIR ?? (process.env.NODE_ENV === 'production' ? '.next-build' : '.next'),
+  // Vercel expects the default `.next`.
+  distDir: process.env.NEXT_DIST_DIR ?? (process.env.NODE_ENV === 'production' && !process.env.VERCEL ? '.next-build' : '.next'),
   reactStrictMode: true,
   poweredByHeader: false,
   transpilePackages: ['@linktuno/core', '@linktuno/shared-types'],

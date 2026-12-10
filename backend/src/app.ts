@@ -74,8 +74,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       level: config.NODE_ENV === 'test' ? 'silent' : config.LOG_LEVEL,
       redact: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-claim-token"]'],
     },
-    // Production sits behind exactly one trusted proxy hop (the load balancer / Next rewrite).
-    trustProxy: config.NODE_ENV === 'production' ? (_addr: string, hop: number) => hop < 1 : false,
+    // Client IP (rate limits) comes from X-Forwarded-For, trusting exactly TRUST_PROXY_HOPS proxies in production.
+    trustProxy: proxyTrust(config),
     bodyLimit: 64 * 1024,
   });
 
@@ -291,4 +291,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   return app;
+}
+
+/** Fastify trustProxy: trust the nearest `TRUST_PROXY_HOPS` hops (production only), so req.ip is the real client. */
+export function proxyTrust(config: Pick<Config, 'NODE_ENV' | 'TRUST_PROXY_HOPS'>): false | ((addr: string, hop: number) => boolean) {
+  if (config.NODE_ENV !== 'production' || config.TRUST_PROXY_HOPS === 0) return false;
+  const hops = config.TRUST_PROXY_HOPS;
+  return (_addr, hop) => hop < hops;
 }

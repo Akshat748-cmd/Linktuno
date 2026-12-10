@@ -110,3 +110,6 @@ The worker also runs the **send queue** (rate-limited to `SEND_RATE_PER_SECOND`)
 
 ## End-to-end tests (Playwright)
 `npm run e2e` boots an isolated stack: Mailpit (:1025/:8025), API (:4100) + worker, and a production build of the web app (:3100, `.next-e2e`), against a fresh `linktuno_e2e` database, Redis db 14 and queue prefix `lt-e2e`, so it never touches `npm run dev`. `FETCH_FIXTURES=true` replaces outbound HTTP with a canned tech page and serves each domain's verification token. The single happy-path test drives the browser through URL → analysing → results → sign-up → choose sites → verify email (link read from Mailpit) → sender details → domain proof → review → send → screen 7 "finished", then checks the delivered messages' headers and footer and unsubscribes through `/u/:token`. One-time setup: `npx playwright install chromium`; needs local Postgres, Redis and `mailpit` on PATH.
+
+## Hosting
+Vercel (web) + Render (API, worker, Postgres, Key Value) via `render.yaml`; step-by-step in [13-DEPLOY](13-DEPLOY.md). `TRUST_PROXY_HOPS` (production only, default 1) = number of proxies in front of the API whose `X-Forwarded-For` is trusted; Vercel → Render is 2.

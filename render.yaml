@@ -1,0 +1,101 @@
+# Render Blueprint: API + worker + Postgres + Key Value (Redis). The web app runs on Vercel (docs/13-DEPLOY.md).
+# Render → New → Blueprint → pick this repo. Values marked `sync: false` are asked for once, on creation.
+# Default settings = DEMO mode: demo results (PROVIDER_MODE=mock) and outreach sending OFF.
+
+envVarGroups:
+  - name: linktuno-shared
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      - key: LOG_LEVEL
+        value: info
+      # Secrets: generated once by Render and shared by API and worker (they MUST match).
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: HASH_SECRET
+        generateValue: true
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      # Must be base64 of exactly 32 bytes. If the API refuses to start because of it, replace it with
+      # the output of `openssl rand -base64 32` BEFORE any user data exists (changing it later loses encrypted contacts).
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true
+      - key: ALLOW_LOCAL_KEK
+        value: "true"
+      - key: PROVIDER_MODE
+        value: mock
+      - key: STEP_DELAY_MS
+        value: "0"
+      - key: GLOBAL_DAILY_SPEND_LIMIT
+        value: "50"
+      - key: SENDING_ENABLED
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: smtp
+      - key: SENDING_DOMAIN
+        value: linktuno.example
+      - key: QUEUE_PREFIX
+        value: linktuno
+
+services:
+  - type: web
+    name: linktuno-api
+    runtime: node
+    region: singapore
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build -w backend
+    preDeployCommand: npm run migrate -w @linktuno/db
+    startCommand: npm run start -w backend
+    healthCheckPath: /api/health
+    envVars:
+      - fromGroup: linktuno-shared
+      - key: HOST
+        value: 0.0.0.0
+      # Browser -> Vercel rewrite -> Render load balancer -> API
+      - key: TRUST_PROXY_HOPS
+        value: "2"
+      - key: DATABASE_URL
+        fromDatabase: { name: linktuno-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
+      - key: PUBLIC_URL # the Vercel URL, e.g. https://linktuno.vercel.app (no trailing slash)
+        sync: false
+      - key: SMTP_URL # e.g. smtp://LOGIN:PASSWORD@smtp-relay.brevo.com:587 (verification + reset emails)
+        sync: false
+      - key: MAIL_FROM # e.g. Linktuno <no-reply@yourdomain.com> (must be a sender your SMTP allows)
+        sync: false
+
+  - type: worker
+    name: linktuno-worker
+    runtime: node
+    region: singapore
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build -w backend
+    startCommand: npm run start:worker -w backend
+    envVars:
+      - fromGroup: linktuno-shared
+      - key: DATABASE_URL
+        fromDatabase: { name: linktuno-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: linktuno-redis, property: connectionString }
+      - key: PUBLIC_URL # same value as the API
+        sync: false
+      - key: SMTP_URL # same value as the API
+        sync: false
+      - key: MAIL_FROM # same value as the API
+        sync: false
+
+  - type: keyvalue
+    name: linktuno-redis
+    region: singapore
+    plan: free
+    maxmemoryPolicy: noeviction # BullMQ must never lose jobs to eviction
+    ipAllowList: [] # internal connections only
+
+databases:
+  - name: linktuno-db
+    region: singapore
+    plan: free # free Postgres expires after a limited time on Render: upgrade before real users
+    databaseName: linktuno

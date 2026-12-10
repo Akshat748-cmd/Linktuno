@@ -16,6 +16,7 @@ Single source of truth for building and running Linktuno. Read in this order.
 | 10 | [UX & design system](10-UX-DESIGN.md) | Visual language, screen states, copy, accessibility | Ready |
 | 11 | [Roadmap & build plan](11-ROADMAP.md) | Phases, work breakdown, definition of done, open decisions | Ready |
 | 12 | [Decision log (ADRs)](12-DECISIONS.md) | Why we chose what we chose | Ready |
+| 13 | [Deploy (Vercel + Render)](13-DEPLOY.md) | Step-by-step hosting setup and going from demo to real | Ready |
 | – | [Contributing](../CONTRIBUTING.md) | Code standards, PR checklist | Ready |
 | – | Product spec: `../guest-post-outreach.md` (v0.2) | Original input | Frozen |
 
