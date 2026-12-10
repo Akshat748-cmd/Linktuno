@@ -24,11 +24,11 @@ Free-plan limits (check Render's pricing page for current ones): the API sleeps 
 
 ## Step 2 · Vercel (frontend)
 1. Vercel → **Add New → Project** → import the repo.
-2. **Root Directory:** `frontend`. Framework is detected as Next.js. Leave the build and install commands at their defaults.
+2. **Root Directory:** `frontend`. `frontend/vercel.json` sets the rest: Next.js, install from the repo root (`cd .. && npm ci`, so the workspace packages resolve), `npm run build`, region `sin1` (Singapore, next to the Render API). Leave the build and install fields in the dashboard empty so this file applies.
 3. **Environment variable:** `BACKEND_URL` = your Render API URL, e.g. `https://linktuno-api.onrender.com`, with no trailing slash and no `/api`.
 4. Deploy and note the URL, e.g. `https://linktuno.vercel.app`, or add your own domain under Settings → Domains.
 
-If the install fails because the workspace packages (`@linktuno/core`, `@linktuno/shared-types`) are not found, set Install Command to `cd .. && npm ci`.
+If the build can't find files outside `frontend`, check that Settings → General → Root Directory has "Include files outside the root directory" enabled (it is on by default).
 
 ## Step 3 · Connect them
 1. In Render (linktuno-api → Environment), set `PUBLIC_URL` to the exact final Vercel URL (https, no trailing slash), and on the worker too if you added one. Render redeploys. This value is the only allowed Origin for writes, and it is used in email links. If it is wrong, signup fails with 403.
