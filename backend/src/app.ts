@@ -109,7 +109,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!req.url.startsWith('/api/') || req.url.startsWith('/api/webhooks/')) return;
     const origin = req.headers.origin;
     const bad = origin ? origin !== publicOrigin : Boolean(req.headers.cookie);
-    if (bad) return reply.code(403).send(err('BAD_ORIGIN', 'Cross-site requests are not allowed.'));
+    if (bad) {
+      // Most often a deploy misconfiguration: PUBLIC_URL differs from the site's real URL.
+      req.log.warn({ origin: origin ?? null, expected: publicOrigin }, 'rejected cross-site request (check PUBLIC_URL)');
+      return reply.code(403).send(err('BAD_ORIGIN', 'Cross-site requests are not allowed.'));
+    }
   });
 
   registerAuthRoutes(app, { auth, config, limiter });
