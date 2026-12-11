@@ -29,9 +29,14 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - name: Migration drift check
+        # drizzle-kit resolves the schema path from the working directory, so run it inside packages/db.
+        # `git status` (not `git diff`) so a NEW, untracked migration file also fails the check.
+        working-directory: packages/db
         run: |
-          npx drizzle-kit generate --config packages/db/drizzle.config.ts
-          git diff --exit-code packages/db/drizzle
+          npx drizzle-kit generate
+          if [ -n "$(git status --porcelain -- .)" ]; then
+            echo "Schema changed without a committed migration:"; git status --porcelain -- .; exit 1
+          fi
       - run: npm run migrate -w @linktuno/db
       - run: npm test
       - run: npm run build
