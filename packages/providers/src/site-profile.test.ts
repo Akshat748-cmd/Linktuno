@@ -1,6 +1,6 @@
 import type { SafeFetcher } from '@linktuno/net';
 import { describe, expect, it } from 'vitest';
-import { rankCandidates } from './discovery';
+import { rankCandidates, type RankedSite } from './discovery';
 import { SiteProfiler } from './site-profile';
 
 const fetcherFor = (pages: Record<string, { status?: number; body: string }>): SafeFetcher => async (url) => {
@@ -29,7 +29,7 @@ describe('SiteProfiler', () => {
 
 describe('rankingKeywords', () => {
   it('lists the phrases a site ranks for, those where it beats you first, with both positions', () => {
-    const rows = [
+    const rows: RankedSite[] = [
       { domain: 'mine.com', avgPosition: 9, keywordsCount: 2, visibility: 1, positions: { a: 9, b: 4 } },
       { domain: 'rival.com', avgPosition: 3, keywordsCount: 3, visibility: 2, positions: { a: 2, b: 7, c: 5 } },
     ];
