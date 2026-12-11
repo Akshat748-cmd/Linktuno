@@ -22,6 +22,7 @@ Status date: 2026-12-11. Linktuno is a public tool launched by Appic Softwares f
 2. **Quality filter** = only sites with verified **DA, PA and Spam Score** from Moz. Cards show the numbers and the date of the data.
 3. **Generic for every niche**: keywords come from the user's own site; the 28 categories are labels only.
 4. Operator is Appic Softwares: abuse controls (verified domain, daily cap, 7/30-day cooldowns, auto-suspend) stay on.
+5. **Managed marketplace model (decided).** Linktuno sits between the customer (A) and the publisher site (C). It finds best-matched sites, emails C on A's behalf, gets a quote, shows A the price plus Linktuno's fee, holds the money from A's wallet, and pays C (minus fee) only after the link is verified live. See Phase M.
 
 ## 3. Open decisions (they block the phases below)
 
@@ -31,8 +32,8 @@ Status date: 2026-12-11. Linktuno is a public tool launched by Appic Softwares f
 | D2 | Thresholds: DA ≥ 20, PA ≥ 15, Spam Score ≤ 5 %; can users change them? | Phase A | those numbers, not editable at first |
 | D3 | Google country (India / global / user chooses) and how many keywords to check (10–20) | Phase A | user chooses, 15 keywords |
 | D4 | Show direct competitors (labelled) or hide them | Phase A | show, labelled |
-| D5 | How outreach is sent: A = platform's own sending domain, B = user connects Gmail/Outlook | Phase C | B (cold outreach through A risks account bans at most providers; ADR-003) |
-| D6 | Business model: free credits, paid plans, who pays vendor costs | Phase D | free quota per user, paid later |
+| D5 | ~~How outreach is sent~~ **Decided by the marketplace model: the platform sends on the customer's behalf** from its own authenticated sending domain; replies come to a platform inbox and are routed to the right order. Gmail/Outlook OAuth is no longer needed. | Phase C | platform domain |
+| D6 | Fee: a percentage or a flat amount on top of C's price; wallet top-up amounts; refund rules | Phase M | percentage fee, internal wallet first |
 | D7 | Name, domain, legal entity text (Privacy, Terms, address) | Phase D | needs Appic input |
 
 ## 4. Phases
@@ -60,6 +61,15 @@ Cost control: global daily spend limit already exists; add per-user analysis lim
 3. Live kill switch (no restart; queued rows are held, not failed); reaper asks the provider before requeueing (no duplicates).
 4. Real transactional email (verification, password reset) via SMTP, e.g. Brevo, so signup verification works on the live site.
 
+### Phase M · Marketplace: wallet, orders, quotes, payouts (new, decided)
+Flow: A gives site + budget -> Linktuno matches sites (Phase A) -> emails C for A -> C replies with a quote or an exchange condition -> A sees price + fee and approves -> A's wallet is **held** -> C publishes -> Linktuno verifies the link is live (domain recheck) -> release: fee to Linktuno, rest to C.
+1. **Ledger first, real money later.** Append-only `ledger_entries` (credit, hold, release, fee, refund) per wallet; balances are derived; every move is idempotent and double-entry so the books always sum to zero. Provider interface `PaymentProvider` with a fake for now; Razorpay or Stripe later behind it.
+2. **Orders and quotes**: states `matched -> contacted -> quoted -> approved -> held -> published -> verified -> released` plus `declined`, `expired`, `disputed`, `refunded`. A hold is never released before the verify step.
+3. **Publisher side (C)**: payout details captured when they accept; initially a manual payout list for the operator, automated later.
+4. **Inbound email**: replies routed by a per-order address (`order+<id>@...`) into the order timeline; parsing is advisory, a human or the customer confirms the quote.
+5. **Frontend**: A's flow becomes budget -> matches -> quotes to approve -> wallet/orders pages. The earlier "choose sites, price, exchange" screens are kept for link-exchange offers (confirm popup, then an "Exchange partners" screen showing each selected company's industries and which of A's pages to offer).
+6. **Disputes/refunds**: link removed or noindexed within a set period triggers a recheck and refund of the held or released amount per the rule chosen in D6.
+
 ### Phase D · Launch readiness
 1. Limits and plans (D6): free analyses per user, daily send cap, credits or subscription; payment later.
 2. Legal pages and branding (D7): Privacy Policy, Terms, "Linktuno by Appic Softwares", contact address; a visible way for recipients to report abuse.
@@ -74,7 +84,7 @@ Invite-only beta (cap 10 emails/day per user), watch bounces/complaints and vend
 ## 5. Order and dependencies
 
 ```
-now ─ finish live demo ─ D1–D4 decided + DataForSEO/Moz keys ─ A ─ B ─ D5 decided ─ C ─ D ─ E
+now ─ A (data) ─ B (contacts) ─ M (ledger, orders, quotes) ─ C (platform sending + inbound) ─ D ─ E
                                                               └─ (B can start before A is done)
 ```
 Work that needs no decision and can start immediately: the contact finder (B1), live kill switch and provider-checked reaper (C3), per-user limits (D1), legal page scaffolding, monitoring.

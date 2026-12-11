@@ -8,7 +8,7 @@ export interface Candidate {
 }
 
 export interface SerpProvider {
-  findCompetitors(q: { niche: string; category: string; ownDomain: string; limit: number }): Promise<Candidate[]>;
+  findCompetitors(q: { niche: string; category: string; ownDomain: string; limit: number; keywords?: string[] }): Promise<Candidate[]>;
 }
 
 export interface Contact {

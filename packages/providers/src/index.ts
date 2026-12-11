@@ -13,6 +13,9 @@ export { GeminiLlmProvider, GEMINI_DEFAULT_MODEL } from './llm-gemini';
 export { createLlmProvider, type LlmEnv } from './llm-factory';
 export { SiteContactProvider, CONTACT_PATHS } from './site-contacts';
 export { extractEmails, rankEmails } from './emails';
+export { OpenSeoClient, OpenSeoError, OPENSEO_DEFAULT_URL } from './openseo';
+export { OpenSeoSerpProvider, parseCompetitor } from './serp-openseo';
+export { rankCandidates, isPlatform, normalizeDomain } from './discovery';
 
 export interface ProviderEnv extends LlmEnv {
   PROVIDER_MODE: 'mock' | 'live';
