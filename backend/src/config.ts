@@ -82,6 +82,13 @@ const EnvSchema = z.object({
   /** E2E ONLY: serve canned pages and the verification token instead of fetching the internet. Refused in production. */
   FETCH_FIXTURES: z.enum(['true', 'false']).default('false'),
 
+  /** Chat model for keyword extraction and site labelling. none = built-in heuristics only. */
+  LLM_PROVIDER: z.enum(['none', 'claude', 'gemini']).default('none'),
+  ANTHROPIC_API_KEY: optionalString,
+  GEMINI_API_KEY: optionalString,
+  /** Overrides the adapter default (claude-opus-5-5 / gemini-2.5-flash). Cheaper Claude route: claude-haiku-5-5. */
+  LLM_MODEL: optionalString,
+
   BOT_CONTACT_URL: z.string().url().default('https://linktuno.example/bot'),
   TURNSTILE_SECRET: optionalString,
 });

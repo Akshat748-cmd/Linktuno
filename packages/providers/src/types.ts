@@ -14,6 +14,8 @@ export interface SerpProvider {
 export interface Contact {
   email: string;
   source: 'hunter' | 'contact_page';
+  /** The page the address was read from (contact_page source only). */
+  pageUrl?: string;
 }
 
 export interface ContactProvider {
@@ -41,6 +43,8 @@ export interface Providers {
   contacts: ContactProvider;
   captcha: CaptchaProvider;
   email: EmailProvider;
+  /** Optional chat model for keyword extraction and site labelling. null/absent = built-in heuristics only. */
+  llm?: import('./llm').LlmProvider | null;
   /** True when any provider is a deterministic fake. The UI labels results as demo data. */
   isMock: boolean;
 }

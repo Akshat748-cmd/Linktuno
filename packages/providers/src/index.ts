@@ -1,12 +1,20 @@
 import { MockCaptchaProvider, MockContactProvider, MockEmailProvider, MockSerpProvider } from './mock';
+import { createLlmProvider, type LlmEnv } from './llm-factory';
 import { TurnstileCaptchaProvider } from './turnstile';
 import type { Providers } from './types';
 
 export * from './types';
 export * from './mock';
 export { TurnstileCaptchaProvider } from './turnstile';
+export * from './llm';
+export * from './llm-tasks';
+export { ClaudeLlmProvider, CLAUDE_DEFAULT_MODEL } from './llm-claude';
+export { GeminiLlmProvider, GEMINI_DEFAULT_MODEL } from './llm-gemini';
+export { createLlmProvider, type LlmEnv } from './llm-factory';
+export { SiteContactProvider, CONTACT_PATHS } from './site-contacts';
+export { extractEmails, rankEmails } from './emails';
 
-export interface ProviderEnv {
+export interface ProviderEnv extends LlmEnv {
   PROVIDER_MODE: 'mock' | 'live';
   TURNSTILE_SECRET?: string | undefined;
 }
@@ -23,6 +31,7 @@ export function createProviders(env: ProviderEnv): Providers {
       contacts: new MockContactProvider(),
       captcha: env.TURNSTILE_SECRET ? new TurnstileCaptchaProvider(env.TURNSTILE_SECRET) : new MockCaptchaProvider(),
       email: new MockEmailProvider(),
+      llm: createLlmProvider(env),
       isMock: true,
     };
   }

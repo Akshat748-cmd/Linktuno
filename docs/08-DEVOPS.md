@@ -113,3 +113,6 @@ The worker also runs the **send queue** (rate-limited to `SEND_RATE_PER_SECOND`)
 
 ## Hosting
 Vercel (web) + Render (API, worker, Postgres, Key Value) via `render.yaml`; step-by-step in [13-DEPLOY](13-DEPLOY.md). `TRUST_PROXY_HOPS` (production only, default 1) = number of proxies in front of the API whose `X-Forwarded-For` is trusted; Vercel → Render is 2.
+
+## AI model (optional)
+`LLM_PROVIDER=none|claude|gemini`, `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, optional `LLM_MODEL`. Used only for keyword extraction and site labelling; it never produces sites or email addresses, and every answer is validated before use. Without it the built-in keyword heuristics run. Keys live in the environment (Render → Environment), never in git.

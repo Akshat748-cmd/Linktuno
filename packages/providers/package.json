@@ -3,9 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p tsconfig.json" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
   "dependencies": {
-    "@linktuno/core": "*"
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@linktuno/core": "*",
+    "@linktuno/net": "*",
+    "cheerio": "^1.0.0"
   }
 }
