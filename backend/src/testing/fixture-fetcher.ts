@@ -16,6 +16,10 @@ export function createFixtureFetcher(db: Db): SafeFetcher {
     let body = PAGE;
     let type = 'text/html';
     let status = 200;
+    if (u.pathname === '/e2e-post') {
+      // A publisher's live post that links to whatever page the test passes in ?link=
+      body = `<html><body><h1>Sponsored</h1><a href="${(u.searchParams.get('link') ?? '').replace(/"/g, '')}">partner</a></body></html>`;
+    }
     if (u.pathname === '/.well-known/linktuno-verify.txt') {
       const res = await db.execute(sql`select verify_token from user_domains where domain = ${host} order by last_checked_at asc nulls first limit 1`);
       const token = (res.rows[0] as { verify_token?: string } | undefined)?.verify_token;

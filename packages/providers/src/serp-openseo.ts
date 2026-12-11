@@ -38,6 +38,8 @@ export interface OpenSeoSerpOptions {
  * same call so we can tell on which keywords a competitor really ranks above them.
  */
 export class OpenSeoSerpProvider implements SerpProvider {
+  readonly needsKeywords = true;
+
   constructor(
     private readonly client: Pick<OpenSeoClient, 'callTool'>,
     private readonly opts: OpenSeoSerpOptions = {},
@@ -59,6 +61,7 @@ export class OpenSeoSerpProvider implements SerpProvider {
       category: q.category,
       metrics: { keywordsAbove: r.keywordsAbove, keywordsChecked: keywords.length, avgPosition: Math.round(r.avgPosition * 10) / 10, visibility: Math.round(r.visibility * 100) / 100 },
       acceptsGuestPosts: null,
+      details: { rankingKeywords: r.rankingKeywords },
     }));
   }
 }

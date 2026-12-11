@@ -1,4 +1,19 @@
+/** A search phrase a target site ranks for. `yourPosition` is null when the customer does not rank in the top results for it. */
+export interface RankingKeyword {
+  keyword: string;
+  position: number;
+  yourPosition: number | null;
+}
+
+export interface TargetDetails {
+  /** Keywords the site ranks for, best first (those where it beats the customer come first). */
+  rankingKeywords?: RankingKeyword[];
+  /** Industry ids (see core INDUSTRIES) read from the site's own homepage. */
+  industries?: string[];
+}
+
 export interface Candidate {
+  details?: TargetDetails;
   domain: string;
   title: string;
   nicheLabel: string;
@@ -8,6 +23,8 @@ export interface Candidate {
 }
 
 export interface SerpProvider {
+  /** True when the source searches by the user's own keywords; the pipeline then derives them (model or heuristics). */
+  readonly needsKeywords?: boolean;
   findCompetitors(q: { niche: string; category: string; ownDomain: string; limit: number; keywords?: string[] }): Promise<Candidate[]>;
 }
 
@@ -39,6 +56,8 @@ export interface EmailProvider {
 }
 
 export interface Providers {
+  /** Optional authority lookup (rank / spam score). null/absent = candidates are shown without metrics. */
+  metrics?: import('./metrics').MetricsProvider | null;
   serp: SerpProvider;
   contacts: ContactProvider;
   captcha: CaptchaProvider;

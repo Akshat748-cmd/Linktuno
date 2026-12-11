@@ -1,4 +1,4 @@
-import { categoryLabel } from '@linktuno/core';
+import { categoryLabel, industryLabel } from '@linktuno/core';
 import type { AnalysisView, TargetView } from '@linktuno/shared-types';
 import type { StoredAnalysis, StoredTarget } from './store';
 
@@ -12,6 +12,8 @@ export function toTargetView(t: StoredTarget): TargetView {
     category: t.category,
     categoryLabel: categoryLabel(t.category),
     metrics: t.metrics,
+    rankingKeywords: t.details?.rankingKeywords ?? [],
+    industries: (t.details?.industries ?? []).map((id) => ({ id, label: industryLabel(id) })),
     acceptsGuestPosts: t.acceptsGuestPosts,
     contactAvailable: t.contactEmail !== null,
     contactStatus: t.contactStatus,

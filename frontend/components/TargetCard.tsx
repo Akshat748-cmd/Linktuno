@@ -1,4 +1,5 @@
 import type { TargetView } from '@linktuno/shared-types';
+import { TargetInsights } from './TargetInsights';
 
 const GRADIENTS = [
   'linear-gradient(135deg,#3b82f6,#2563eb)',
@@ -13,6 +14,28 @@ function gradientFor(domain: string): string {
   return GRADIENTS[h % GRADIENTS.length] as string;
 }
 
+function num(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/** Real numbers only: a stat is shown when the vendor gave one, never invented. */
+function Stats({ metrics }: { metrics: TargetView['metrics'] }) {
+  const above = num(metrics['keywordsAbove']);
+  const checked = num(metrics['keywordsChecked']);
+  const rank = num(metrics['rank']);
+  const spam = num(metrics['spamScore']);
+  const date = typeof metrics['metricsDate'] === 'string' ? metrics['metricsDate'] : null;
+  if (above === null && rank === null && spam === null) return null;
+  return (
+    <div className="t-stats">
+      {above !== null && <span className="stat"><strong>{above}</strong>{checked ? ` of ${checked}` : ''} keywords rank above you</span>}
+      {rank !== null && <span className="stat">Rank <strong>{Math.round(rank)}</strong></span>}
+      {spam !== null && <span className="stat">Spam score <strong>{Math.round(spam)}%</strong></span>}
+      {date && <span className="stat faint">data {date}</span>}
+    </div>
+  );
+}
+
 export function TargetCard({ target, index }: { target: TargetView; index: number }) {
   return (
     <article className="target glass" style={{ animationDelay: `${index * 90}ms` }}>
@@ -20,6 +43,8 @@ export function TargetCard({ target, index }: { target: TargetView; index: numbe
       <div className="t-body">
         <div className="t-domain">{target.domain}</div>
         <div className="t-title" title={target.title}>{target.title}</div>
+        <Stats metrics={target.metrics} />
+        <TargetInsights target={target} />
         <div className="t-meta">
           <span className="chip">{target.categoryLabel}</span>
           <span className={`chip ${target.contactAvailable ? 'ok' : ''}`}>

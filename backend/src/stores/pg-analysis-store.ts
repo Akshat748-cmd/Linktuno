@@ -1,3 +1,4 @@
+import type { TargetDetails } from '@linktuno/providers';
 import { randomBytes } from 'node:crypto';
 import { hashEmail } from '@linktuno/core/server';
 import { schema, type Db } from '@linktuno/db';
@@ -207,6 +208,7 @@ export class PgAnalysisStore implements AnalysisStore {
       nicheLabel: t.nicheLabel,
       category: t.category,
       metrics: t.metrics,
+      details: t.details ?? {},
       acceptsGuestPosts: t.acceptsGuestPosts,
       contactSource: t.contactSource,
       contactStatus: t.contactStatus,
@@ -223,6 +225,7 @@ export class PgAnalysisStore implements AnalysisStore {
       nicheLabel: r.nicheLabel,
       category: r.category,
       metrics: (r.metrics ?? {}) as Record<string, number | string>,
+      details: (r.details ?? {}) as TargetDetails,
       acceptsGuestPosts: r.acceptsGuestPosts,
       contactEmail: r.contactEmailEnc ? await this.cipher.decrypt(r.contactEmailEnc) : null,
       contactSource: r.contactSource,

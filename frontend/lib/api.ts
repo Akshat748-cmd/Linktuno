@@ -127,3 +127,47 @@ export const getUnsubscribeInfo = (token: string) =>
   request<{ domain: string; alreadyUnsubscribed: boolean }>(`/api/unsubscribe/${encodeURIComponent(token)}`);
 
 export const confirmUnsubscribe = (token: string) => request<{ ok: true }>(`/api/unsubscribe/${encodeURIComponent(token)}`, json({}));
+
+// ───────── marketplace (wallet, orders, operator) ─────────
+export type OrderStatus =
+  | 'matched' | 'contacted' | 'quoted' | 'approved' | 'held' | 'published' | 'verified' | 'released'
+  | 'declined' | 'expired' | 'cancelled' | 'failed_verification' | 'refunded';
+
+export interface OrderView {
+  id: string;
+  domain: string;
+  kind: 'paid' | 'exchange';
+  status: OrderStatus;
+  currency: 'INR' | 'USD';
+  /** Minor units (paise / cents). */
+  publisherPrice: number | null;
+  fee: number | null;
+  total: number | null;
+  budget: number | null;
+  exchangeUrls: string[];
+  liveUrl: string | null;
+  targetUrl: string | null;
+}
+export interface OrderEventView { from: OrderStatus | null; to: OrderStatus; actor: string; note: string | null; at: string }
+export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean }
+export interface OrderMessageView { direction: 'in' | 'out'; from?: string | null; subject: string; body: string; at: string }
+
+export const getWallet = () => request<WalletView>('/api/wallet');
+export const topUpWallet = (amount: number) => request<{ available: number }>('/api/wallet/top-up', json({ amount }));
+export const placeOrders = (body: {
+  analysisId: string;
+  targetIds: string[];
+  kind: 'paid' | 'exchange';
+  targetUrl: string;
+  budgets: Record<string, number>;
+  exchangeUrls: string[];
+}) => request<{ orders: OrderView[] }>('/api/orders', json(body));
+export const listOrders = () => request<{ orders: OrderView[] }>('/api/orders');
+export const getOrder = (id: string) => request<{ order: OrderView; events: OrderEventView[] }>(`/api/orders/${id}`);
+export const approveOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/approve`, json({}));
+export const cancelOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/cancel`, json({}));
+
+export const opListOrders = (status?: OrderStatus) => request<{ orders: OrderView[] }>(`/api/operator/orders${status ? `?status=${status}` : ''}`);
+export const opMessages = (id: string) => request<{ messages: OrderMessageView[] }>(`/api/operator/orders/${id}/messages`);
+export const opAction = (id: string, action: 'contacted' | 'quote' | 'published' | 'verify' | 'decline' | 'refund', body: unknown = {}) =>
+  request<{ order: OrderView }>(`/api/operator/orders/${id}/${action}`, json(body));

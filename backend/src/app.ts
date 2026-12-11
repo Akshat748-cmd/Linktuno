@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { normalizeUrl, utcDay } from '@linktuno/core';
 import { createSafeFetch, type SafeFetcher } from '@linktuno/net';
+import { PgMetricsCache } from './stores/pg-metrics-cache';
 import { createProviders, type Providers } from '@linktuno/providers';
 import {
   ClaimAnalysisRequest,
@@ -30,8 +31,14 @@ import { MemorySpendTracker, type SpendTracker } from './infra/spend';
 import { registerAccountRoutes } from './routes/account';
 import { InlineSendDispatcher } from './campaigns/inline-dispatcher';
 import { SendPipeline } from './campaigns/send-pipeline';
-import { createEmailProvider } from './infra/email-provider';
 import { registerCampaignRoutes } from './routes/campaigns';
+import { OutreachService } from './orders/outreach';
+import { registerOutreachRoutes } from './routes/outreach';
+import { createEmailProvider } from './infra/email-provider';
+import { registerMarketplaceRoutes } from './routes/marketplace';
+import { OrderService } from './orders/order-service';
+import { createLinkChecker } from './orders/link-check';
+import { PgLedgerRepo } from './stores/pg-ledger-repo';
 import { registerSendingRoutes, type SendDispatcher } from './routes/sending';
 import { registerAuthRoutes, resolveSessionUser } from './routes/auth';
 import { claimTokenMatches, hashClaimToken, InMemoryAnalysisStore, type AnalysisStore } from './store';
@@ -54,6 +61,8 @@ export interface AppDeps {
   spend?: SpendTracker;
   providers?: Providers;
   fetcher?: SafeFetcher;
+  /** Hook run for each order a customer places (Step 3: queue the outreach email). */
+  onOrderPlaced?: (order: import('./orders/order-service').Order) => void | Promise<void>;
   runner?: AnalysisRunner;
   /** Dependency probes for GET /api/ready. */
   readiness?: Record<string, () => Promise<void>>;
@@ -86,10 +95,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const spend = deps.spend ?? new MemorySpendTracker();
   const mailer = deps.mailer ?? new ConsoleMailer(app.log);
   const auth = deps.auth ?? createAuth({ config, mailer, ...(deps.db ? { db: deps.db } : {}) });
-  const providers = deps.providers ?? createProviders(config);
   const fetcher = deps.fetcher ?? createSafeFetch({ userAgent: `LinktunoBot/1.0 (+${config.BOT_CONTACT_URL})` });
+  const providers = deps.providers ?? createProviders(config, { fetcher, ...(deps.db ? { metricsCache: new PgMetricsCache(deps.db) } : {}) });
   const runner =
-    deps.runner ?? new InlineRunner({ store, providers, fetcher, stepDelayMs: config.STEP_DELAY_MS, spend, log: app.log });
+    deps.runner ?? new InlineRunner({ store, providers, fetcher, stepDelayMs: config.STEP_DELAY_MS, keywordCount: config.ANALYSIS_KEYWORDS, profileSites: config.SERP_PROVIDER !== 'mock', quality: { minRank: config.MIN_RANK, maxSpam: config.MAX_SPAM_SCORE, lookups: config.METRICS_LOOKUPS }, spend, log: app.log });
 
   await app.register(helmet, { contentSecurityPolicy: false }); // CSP is set by the frontend (HTML origin)
   await app.register(rateLimit, {
@@ -119,6 +128,26 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerAuthRoutes(app, { auth, config, limiter });
   registerAccountRoutes(app, { auth, accounts, fetcher, limiter });
   registerCampaignRoutes(app, { auth, config, store, accounts, campaigns, fetcher });
+  if (deps.db) {
+    // Marketplace (wallet, orders, operator tools) needs Postgres: money moves in database transactions.
+    const pool = deps.db.$client;
+    const orders = new OrderService(pool, { feeBps: config.FEE_BPS, minFee: config.MIN_FEE_MINOR });
+    const outreach = new OutreachService({ pool, orders, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
+    registerMarketplaceRoutes(app, {
+      auth, config, store, accounts, orders,
+      ledger: new PgLedgerRepo(pool),
+      linkChecker: createLinkChecker(fetcher),
+      // First email goes out as soon as the order is placed; a failure is logged and the operator can retry from the queue.
+      onOrderPlaced: deps.onOrderPlaced ?? (async (o) => {
+        try {
+          await outreach.send(o);
+        } catch (e) {
+          app.log.error({ err: e, orderId: o.id }, 'outreach failed');
+        }
+      }),
+    });
+    registerOutreachRoutes(app, { auth, config, outreach });
+  }
 
   const sendMode = deps.sendMode ?? 'inline';
   const dispatcher: SendDispatcher =

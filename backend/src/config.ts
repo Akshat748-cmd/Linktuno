@@ -25,6 +25,27 @@ const EnvSchema = z.object({
   PUBLIC_URL: z.string().url().default('http://localhost:3000'),
 
   PROVIDER_MODE: z.enum(['mock', 'live']).default('mock'),
+  /** Target-site source. openseo = real "who ranks above you" data (needs OPENSEO_API_KEY + OPENSEO_PROJECT_ID). */
+  SERP_PROVIDER: z.enum(['mock', 'openseo']).default('mock'),
+  /** Authority numbers per target (rank, spam score). openseo costs ~89 credits per NEW site; cached 30 days, shared by all users. */
+  METRICS_PROVIDER: z.enum(['none', 'openseo']).default('none'),
+  /** Only sites with at least this rank are shown (0-100). */
+  MIN_RANK: z.coerce.number().min(0).max(100).default(20),
+  /** Only sites with at most this spam score are shown (0-100). */
+  MAX_SPAM_SCORE: z.coerce.number().min(0).max(100).default(5),
+  /** How many of the best-ranked candidates get a metrics lookup per analysis (cost control). */
+  METRICS_LOOKUPS: z.coerce.number().int().min(1).max(60).default(15),
+  /** Contact source. site = read each target's own public contact pages. */
+  CONTACT_PROVIDER: z.enum(['mock', 'site']).default('mock'),
+  OPENSEO_API_KEY: optionalString,
+  /** Legacy alias: accepted when the value starts with oseo_. */
+  DATAFORSEO_API_KEY: optionalString,
+  OPENSEO_PROJECT_ID: optionalString,
+  /** Google location code: 2356 India, 2840 United States, 2826 United Kingdom. */
+  SERP_LOCATION_CODE: z.coerce.number().int().default(2356),
+  SERP_LANGUAGE: z.string().default('en'),
+  /** How many search phrases to check per analysis (each costs vendor credits). */
+  ANALYSIS_KEYWORDS: z.coerce.number().int().min(1).max(30).default(15),
 
   // Persistence. Without them the app runs on in-memory stores (dev/test only).
   DATABASE_URL: optionalString,
@@ -89,6 +110,21 @@ const EnvSchema = z.object({
   /** Overrides the adapter default (claude-opus-5-5 / gemini-2.5-flash). Cheaper Claude route: claude-haiku-5-5. */
   LLM_MODEL: optionalString,
 
+  // Marketplace
+  /** Domain whose mailbox receives publisher replies (order+<id>@this). Defaults to SENDING_DOMAIN. Needs an inbound-mail provider that POSTs to /api/webhooks/inbound-email. */
+  INBOUND_DOMAIN: optionalString,
+  /** Shown in every outreach email (who is writing, and a postal address, as the law requires). */
+  PLATFORM_NAME: z.string().default('Linktuno'),
+  PLATFORM_ADDRESS: z.string().default('Appic Softwares, India'),
+  /** Fee on top of the publisher's price, in basis points (1500 = 15 %). */
+  FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(1500),
+  /** Minimum fee for a paid placement, minor units (20000 = INR 200.00). */
+  MIN_FEE_MINOR: z.coerce.number().int().min(0).default(20_000),
+  /** Comma-separated emails that may use the operator endpoints (quotes, publishing, verification). */
+  OPERATOR_EMAILS: z.string().default('').transform((v) => v.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  /** DEMO ONLY: lets a user credit their own wallet without paying. Refused in production. */
+  WALLET_DEMO_TOPUP: z.enum(['true', 'false']).default('false'),
+
   BOT_CONTACT_URL: z.string().url().default('https://linktuno.example/bot'),
   TURNSTILE_SECRET: optionalString,
 });
@@ -103,6 +139,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.AUTH_SECRET === DEV_AUTH_SECRET) problems.push('AUTH_SECRET must be set');
     if (!cfg.KMS_KEY_ID && cfg.ALLOW_LOCAL_KEK !== 'true') problems.push('KMS_KEY_ID is required (or ALLOW_LOCAL_KEK=true)');
     if (!cfg.KMS_KEY_ID && cfg.DATA_ENCRYPTION_KEY === DEV_DATA_KEY) problems.push('DATA_ENCRYPTION_KEY must be set');
+    if (cfg.WALLET_DEMO_TOPUP === 'true') problems.push('WALLET_DEMO_TOPUP must not be enabled (it creates money from nothing)');
     if (cfg.FETCH_FIXTURES === 'true') problems.push('FETCH_FIXTURES must not be enabled');
     if (cfg.WEBHOOK_SECRET === DEV_WEBHOOK_SECRET) problems.push('WEBHOOK_SECRET must be set');
     if (cfg.EMAIL_PROVIDER === 'mock') problems.push('EMAIL_PROVIDER=mock cannot send real mail; configure a real provider (or none with SENDING_ENABLED=false)');

@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
   customType,
   date,
   index,
@@ -169,6 +170,8 @@ export const targets = pgTable(
     nicheLabel: text('niche_label').notNull(),
     category: text('category').notNull(),
     metrics: jsonb('metrics').notNull().default({}),
+    /** Keywords the site ranks for and the industries it covers: { rankingKeywords, industries }. */
+    details: jsonb('details').notNull().default({}),
     /** AES-256-GCM encrypted (see crypto.ts). Decrypted only inside the send worker. */
     contactEmailEnc: bytea('contact_email_enc'),
     contactEmailHash: text('contact_email_hash'),
@@ -294,3 +297,120 @@ export const emailEvents = pgTable('email_events', {
   raw: jsonb('raw').notNull(),
   receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ───────────────────────── marketplace: ledger ─────────────────────────
+// Append-only. `ledger_balances` is a locked running total per account, updated in the same transaction as the entries,
+// so concurrent holds cannot overspend; `ledger_entries` is the audit trail the balances can always be rebuilt from.
+
+export const ledgerTransactions = pgTable(
+  'ledger_transactions',
+  {
+    id: id(),
+    /** Makes every money movement apply once (webhook replays, queue redelivery). */
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    kind: text('kind').notNull(),
+    currency: currency('currency').notNull(),
+    orderId: uuid('order_id'),
+    /** Hash of the content, to catch a key reused with different content. */
+    fingerprint: text('fingerprint').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('ledger_tx_order_idx').on(t.orderId)],
+);
+
+export const ledgerEntries = pgTable(
+  'ledger_entries',
+  {
+    id: id(),
+    txId: uuid('tx_id').notNull().references(() => ledgerTransactions.id, { onDelete: 'restrict' }),
+    account: text('account').notNull(),
+    /** Signed minor units (paise / cents). */
+    amount: bigint('amount', { mode: 'number' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('ledger_entries_account_idx').on(t.account, t.createdAt),
+    index('ledger_entries_tx_idx').on(t.txId),
+    check('ledger_entries_nonzero', sql`${t.amount} <> 0`),
+  ],
+);
+
+export const ledgerBalances = pgTable('ledger_balances', {
+  account: text('account').primaryKey(),
+  currency: currency('currency').notNull(),
+  balance: bigint('balance', { mode: 'number' }).notNull().default(0),
+  updatedAt: updatedAt(),
+}, (t) => [
+  // Last line of defence behind the application check: a customer account can never be overdrawn.
+  check('ledger_user_accounts_nonneg', sql`${t.account} not like 'user:%' or ${t.balance} >= 0`),
+]);
+
+// ───────────────────────── marketplace: orders ─────────────────────────
+export const orderStatus = pgEnum('order_status', [
+  'matched', 'contacted', 'quoted', 'approved', 'held', 'published', 'verified', 'released',
+  'declined', 'expired', 'cancelled', 'failed_verification', 'refunded',
+]);
+
+/** One customer, one publisher site, one placement. Money moves only through the ledger, in the same transaction as the status change. */
+export const orders = pgTable(
+  'orders',
+  {
+    id: id(),
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    /** Publisher site (normalised registrable domain). Also the publisher's ledger account id. */
+    domain: text('domain').notNull(),
+    analysisId: uuid('analysis_id').references(() => analyses.id, { onDelete: 'set null' }),
+    /** 'paid' = money placement; 'exchange' = reciprocal link, no money moves. */
+    kind: text('kind').notNull().default('paid'),
+    status: orderStatus('status').notNull().default('matched'),
+    currency: currency('currency').notNull().default('INR'),
+    publisherPrice: bigint('publisher_price', { mode: 'number' }),
+    fee: bigint('fee', { mode: 'number' }),
+    total: bigint('total', { mode: 'number' }),
+    /** URL of the published placement, set by the publisher or operator. */
+    liveUrl: text('live_url'),
+    /** Where the customer's link should point. */
+    targetUrl: text('target_url'),
+    /** The most the customer wants to pay for this site (minor units). Shown to the operator; approval is still the customer's call. */
+    budget: bigint('budget', { mode: 'number' }),
+    /** Pages of the customer's own verified site offered in a link exchange. */
+    exchangeUrls: jsonb('exchange_urls').notNull().default(sql`'[]'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('orders_user_idx').on(t.userId, t.createdAt), index('orders_status_idx').on(t.status)],
+);
+
+export const orderEvents = pgTable(
+  'order_events',
+  {
+    id: id(),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
+    fromStatus: orderStatus('from_status'),
+    toStatus: orderStatus('to_status').notNull(),
+    actor: text('actor').notNull(),
+    note: text('note'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('order_events_order_idx').on(t.orderId, t.createdAt)],
+);
+
+/** Outreach sent for an order and replies received (replies arrive at order+<id>@inbound domain). */
+export const orderMessages = pgTable(
+  'order_messages',
+  {
+    id: id(),
+    orderId: uuid('order_id').notNull().references(() => orders.id, { onDelete: 'cascade' }),
+    direction: text('direction').notNull(),
+    /** Recipient (out) hash, for the per-recipient cooldown. */
+    recipientHash: text('recipient_hash'),
+    /** Sender address of an inbound reply. Shown to the operator only. */
+    fromAddr: text('from_addr'),
+    subject: text('subject').notNull().default(''),
+    body: text('body').notNull().default(''),
+    /** Provider message id: makes an inbound webhook retry a no-op. */
+    externalId: text('external_id').unique(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('order_messages_order_idx').on(t.orderId, t.createdAt), index('order_messages_recipient_idx').on(t.recipientHash, t.createdAt)],
+);

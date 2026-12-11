@@ -2,7 +2,7 @@ import { utcDay } from '@linktuno/core';
 import type { Redis } from 'ioredis';
 
 /** Provider cost units (rough relative cost). Replace with real vendor pricing when live adapters land. */
-export const COST = { serpQuery: 1, contactLookup: 0.2 } as const;
+export const COST = { serpQuery: 1, contactLookup: 0.2, metricsLookup: 3 } as const;
 
 /** Global provider spend per UTC day; when the limit is reached new analyses return 429. */
 export interface SpendTracker {

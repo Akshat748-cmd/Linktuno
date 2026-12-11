@@ -1,0 +1,124 @@
+'use client';
+
+import Link from 'next/link';
+import { use, useCallback, useEffect, useState } from 'react';
+import { useAuth } from '../../../components/AuthModal';
+import { ConfirmDialog } from '../../../components/ConfirmDialog';
+import { approveOrder, ApiError, cancelOrder, getOrder, getWallet, type OrderEventView, type OrderView, type WalletView } from '../../../lib/api';
+import { money, STATUS_LABEL } from '../../../lib/orders-ui';
+
+const CANCELLABLE = ['matched', 'contacted', 'quoted', 'held', 'published'];
+
+export default function OrderPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const { user, loading, open } = useAuth();
+  const [order, setOrder] = useState<OrderView | null>(null);
+  const [events, setEvents] = useState<OrderEventView[]>([]);
+  const [wallet, setWallet] = useState<WalletView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<'approve' | 'cancel' | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [o, w] = await Promise.all([getOrder(id), getWallet()]);
+      setOrder(o.order);
+      setEvents(o.events);
+      setWallet(w);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not load this order.');
+    }
+  }, [id]);
+  useEffect(() => {
+    if (!user) return;
+    void load();
+    const t = setInterval(() => void load(), 8000);
+    return () => clearInterval(t);
+  }, [user, load]);
+
+  async function act(kind: 'approve' | 'cancel') {
+    setBusy(true);
+    setError(null);
+    try {
+      if (kind === 'approve') await approveOrder(id);
+      else await cancelOrder(id);
+      setConfirm(null);
+      await load();
+    } catch (e) {
+      setConfirm(null);
+      setError(e instanceof ApiError ? e.message : 'That did not work. Please try again.');
+    }
+    setBusy(false);
+  }
+
+  if (loading) return <div className="col"><section className="card glass"><p className="sub">Loading…</p></section></div>;
+  if (!user) return <div className="col"><section className="card glass center-msg"><h2>Log in to see this order</h2><div className="row"><button className="btn btn-primary btn-lg" onClick={() => open('login')}>Log in</button></div></section></div>;
+  if (!order) return <div className="col"><section className="card glass"><p className="sub">{error ?? 'Loading…'}</p><Link href="/orders">← Orders</Link></section></div>;
+
+  const st = STATUS_LABEL[order.status];
+  const short = wallet && order.total !== null && wallet.available < order.total;
+  return (
+    <div className="col wide">
+      <Link href="/orders" className="back-link">← Orders</Link>
+      <h1 className="res-title">{order.domain}</h1>
+      <p className="res-sub"><span className={`chip ${st.tone} status-chip`}>{st.text}</span></p>
+      {error && <div className="hint error" role="alert">{error}</div>}
+
+      {order.status === 'quoted' && order.total !== null && (
+        <section className="card glass">
+          <h2>{order.kind === 'exchange' ? 'They agreed to the exchange' : 'Quote ready'}</h2>
+          {order.kind === 'paid' && (
+            <dl className="kv">
+              <dt>Site owner&apos;s price</dt><dd>{money(order.publisherPrice, order.currency)}</dd>
+              <dt>Linktuno fee</dt><dd>{money(order.fee, order.currency)}</dd>
+              <dt className="total">You pay</dt><dd className="total">{money(order.total, order.currency)}</dd>
+            </dl>
+          )}
+          {order.budget !== null && order.total !== null && order.publisherPrice !== null && order.publisherPrice > order.budget && (
+            <p className="hint error">This is above the budget you set ({money(order.budget, order.currency)}).</p>
+          )}
+          {short && <p className="hint error">Your wallet has {money(wallet.available, order.currency)}. <Link href="/orders">Add funds</Link> first.</p>}
+          <p className="sub" style={{ marginTop: 12 }}>The money is only held, not paid. It goes to the site owner after we confirm your link is live on their page.</p>
+          <div className="row" style={{ justifyContent: 'flex-start' }}>
+            <button className="btn btn-primary btn-lg" disabled={busy || Boolean(short)} onClick={() => setConfirm('approve')}>Approve and hold {money(order.total, order.currency)}</button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Decline</button>
+          </div>
+        </section>
+      )}
+
+      <section className="card glass">
+        <h2>Details</h2>
+        <dl className="kv">
+          <dt>Type</dt><dd>{order.kind === 'exchange' ? 'Link exchange' : 'Paid placement'}</dd>
+          <dt>Your page</dt><dd>{order.targetUrl ?? '–'}</dd>
+          {order.liveUrl && (<><dt>Published at</dt><dd><a href={order.liveUrl} target="_blank" rel="noopener noreferrer">{order.liveUrl}</a></dd></>)}
+          {order.kind === 'paid' && order.total !== null && (<><dt>Total</dt><dd>{money(order.total, order.currency)}</dd></>)}
+        </dl>
+        {order.exchangeUrls.length > 0 && (<><p className="sub" style={{ margin: '12px 0 4px' }}>Pages you offer:</p><ul>{order.exchangeUrls.map((u) => <li key={u}>{u}</li>)}</ul></>)}
+        {order.status !== 'quoted' && CANCELLABLE.includes(order.status) && (
+          <div className="row" style={{ justifyContent: 'flex-start', marginTop: 14 }}><button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Cancel this request</button></div>
+        )}
+      </section>
+
+      <section className="card glass">
+        <h2>Timeline</h2>
+        <ul className="timeline">
+          {events.map((e, i) => (
+            <li key={i}><span className="t">{new Date(e.at).toLocaleString()}</span><span>{STATUS_LABEL[e.to].text}{e.note ? ` · ${e.note}` : ''}</span></li>
+          ))}
+        </ul>
+      </section>
+
+      {confirm === 'approve' && order.total !== null && (
+        <ConfirmDialog title="Approve this quote?" confirmLabel={busy ? 'Holding…' : `Hold ${money(order.total, order.currency)}`} onCancel={() => setConfirm(null)} onConfirm={() => void act('approve')}>
+          <p>{money(order.total, order.currency)} moves from your available balance into escrow. It is released to the site owner only after we verify your link on their page. If it is never published, you get it back in full.</p>
+        </ConfirmDialog>
+      )}
+      {confirm === 'cancel' && (
+        <ConfirmDialog title="Cancel this request?" confirmLabel="Yes, cancel" cancelLabel="Keep it" onCancel={() => setConfirm(null)} onConfirm={() => void act('cancel')}>
+          <p>{order.status === 'held' || order.status === 'published' ? 'Any money held for this order is returned to your wallet.' : 'The site owner will not be contacted again.'}</p>
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}

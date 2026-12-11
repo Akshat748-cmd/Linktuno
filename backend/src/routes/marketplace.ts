@@ -1,0 +1,198 @@
+import { userAvailable, userHeld, topUp, type LedgerCurrency, type OrderStatus } from '@linktuno/core';
+import type { ApiErrorBody } from '@linktuno/shared-types';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AccountStore } from '../account-store';
+import type { Auth } from '../auth/create-auth';
+import type { Config } from '../config';
+import { OrderError, OrderService, type LinkChecker, type Order } from '../orders/order-service';
+import { PgLedgerRepo } from '../stores/pg-ledger-repo';
+import type { AnalysisStore } from '../store';
+import { resolveSessionUser, type SessionUser } from './auth';
+
+export interface MarketplaceRouteDeps {
+  accounts: AccountStore;
+  auth: Auth;
+  config: Config;
+  store: AnalysisStore;
+  orders: OrderService;
+  ledger: PgLedgerRepo;
+  linkChecker: LinkChecker;
+  /** Called when a customer places an order, so the outreach email can be queued (Step 3). */
+  onOrderPlaced?: (order: Order) => void | Promise<void>;
+}
+
+const err = (code: string, message: string): ApiErrorBody => ({ error: { code, message } });
+const STATUS: Record<OrderError['code'], number> = { NOT_FOUND: 404, FORBIDDEN: 403, BAD_TRANSITION: 409, NO_QUOTE: 409, INSUFFICIENT_FUNDS: 402, BAD_INPUT: 400 };
+
+const Money = z.number().int().min(0).max(100_000_000_00);
+const PlaceOrders = z.object({
+  analysisId: z.string().uuid(),
+  targetIds: z.array(z.string().uuid()).min(1).max(20),
+  kind: z.enum(['paid', 'exchange']).default('paid'),
+  targetUrl: z.string().url().max(2000),
+  /** targetId -> most the customer will pay, minor units. */
+  budgets: z.record(z.string().uuid(), Money).default({}),
+  /** Pages of the customer's own verified domains offered in an exchange. */
+  exchangeUrls: z.array(z.string().url().max(2000)).max(3).default([]),
+});
+
+export function toOrderView(o: Order) {
+  return { id: o.id, domain: o.domain, kind: o.kind, budget: o.budget, exchangeUrls: o.exchangeUrls, status: o.status, currency: o.currency, publisherPrice: o.publisherPrice, fee: o.fee, total: o.total, liveUrl: o.liveUrl, targetUrl: o.targetUrl };
+}
+
+export function registerMarketplaceRoutes(app: FastifyInstance, deps: MarketplaceRouteDeps): void {
+  const { auth, config, store, accounts, orders, ledger, linkChecker } = deps;
+
+  const handle = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof OrderError) return reply.code(STATUS[e.code]).send(err(e.code, e.message));
+    throw e;
+  };
+  const needUser = async (req: FastifyRequest, reply: FastifyReply): Promise<SessionUser | null> => {
+    const u = await resolveSessionUser(req, auth);
+    if (!u) void reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
+    return u;
+  };
+  const needOperator = async (req: FastifyRequest, reply: FastifyReply): Promise<SessionUser | null> => {
+    const u = await needUser(req, reply);
+    if (!u) return null;
+    if (!u.emailVerified || !config.OPERATOR_EMAILS.includes(u.email.toLowerCase())) {
+      void reply.code(403).send(err('FORBIDDEN', 'Operator access only.'));
+      return null;
+    }
+    return u;
+  };
+  const idOf = (req: FastifyRequest) => z.string().uuid().safeParse((req.params as { id?: string }).id);
+
+  // ───────── wallet ─────────
+  app.get('/api/wallet', async (req, reply) => {
+    const u = await needUser(req, reply);
+    if (!u) return;
+    reply.header('cache-control', 'no-store');
+    return { currency: 'INR' as LedgerCurrency, available: await ledger.balance(userAvailable(u.id)), held: await ledger.balance(userHeld(u.id)), demoTopUp: config.WALLET_DEMO_TOPUP === 'true' };
+  });
+
+  app.post('/api/wallet/top-up', async (req, reply) => {
+    const u = await needUser(req, reply);
+    if (!u) return;
+    if (config.WALLET_DEMO_TOPUP !== 'true') return reply.code(403).send(err('TOPUP_DISABLED', 'Adding funds is not available yet.'));
+    const body = z.object({ amount: Money.min(100) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send(err('BAD_INPUT', 'amount must be a whole number of minor units.'));
+    await ledger.append(topUp({ userId: u.id, amount: body.data.amount, currency: 'INR', reference: `demo:${u.id}:${Date.now()}:${Math.random().toString(36).slice(2)}` }));
+    return { available: await ledger.balance(userAvailable(u.id)) };
+  });
+
+  // ───────── customer orders ─────────
+  app.post('/api/orders', async (req, reply) => {
+    const u = await needUser(req, reply);
+    if (!u) return;
+    const body = PlaceOrders.safeParse(req.body);
+    if (!body.success) return reply.code(400).send(err('BAD_INPUT', 'Choose at least one site and give the page you want linked.'));
+    const analysis = await store.get(body.data.analysisId);
+    if (!analysis || analysis.userId !== u.id) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
+    const byId = new Map(analysis.targets.map((t) => [t.id, t]));
+    const chosen = [...new Set(body.data.targetIds)].map((id) => byId.get(id));
+    if (chosen.some((t) => !t)) return reply.code(400).send(err('BAD_INPUT', 'One of the sites is not part of this analysis.'));
+    // Only pages on the customer's own VERIFIED domains may be offered (and only the page being promoted must be theirs too).
+    const verified = (await accounts.listDomains(u.id)).filter((d) => d.verifiedAt).map((d) => d.domain);
+    const onVerified = (raw: string) => {
+      const host = new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
+      return verified.some((d) => host === d || host.endsWith(`.${d}`));
+    };
+    if (!/^https?:$/.test(new URL(body.data.targetUrl).protocol) || !onVerified(body.data.targetUrl)) return reply.code(400).send(err('BAD_INPUT', 'The page to link must be on one of your verified domains.'));
+    if (body.data.kind === 'exchange' && (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x)))) {
+      return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 pages from your verified domains.'));
+    }
+    const placed: Order[] = [];
+    for (const t of chosen) {
+      const o = await orders.create({ userId: u.id, domain: (t as NonNullable<typeof t>).domain, kind: body.data.kind, analysisId: analysis.id, targetUrl: body.data.targetUrl, exchangeUrls: body.data.kind === 'exchange' ? body.data.exchangeUrls : [], ...(body.data.budgets[(t as NonNullable<typeof t>).id] !== undefined ? { budget: body.data.budgets[(t as NonNullable<typeof t>).id] as number } : {}) });
+      placed.push(o);
+      await deps.onOrderPlaced?.(o);
+    }
+    return reply.code(201).send({ orders: placed.map(toOrderView) });
+  });
+
+  app.get('/api/orders', async (req, reply) => {
+    const u = await needUser(req, reply);
+    if (!u) return;
+    reply.header('cache-control', 'no-store');
+    return { orders: (await orders.listForUser(u.id)).map(toOrderView) };
+  });
+
+  app.get('/api/orders/:id', async (req, reply) => {
+    const u = await needUser(req, reply);
+    const id = idOf(req);
+    if (!u) return;
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      const o = await orders.get(id.data, u.id);
+      return { order: toOrderView(o), events: await orders.events(o.id) };
+    } catch (e) {
+      return handle(reply, e);
+    }
+  });
+
+  app.post('/api/orders/:id/approve', async (req, reply) => {
+    const u = await needUser(req, reply);
+    const id = idOf(req);
+    if (!u) return;
+    if (!u.emailVerified) return reply.code(403).send(err('EMAIL_NOT_VERIFIED', 'Verify your email before approving a quote.'));
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      return { order: toOrderView(await orders.approve(id.data, u.id)) };
+    } catch (e) {
+      return handle(reply, e);
+    }
+  });
+
+  app.post('/api/orders/:id/cancel', async (req, reply) => {
+    const u = await needUser(req, reply);
+    const id = idOf(req);
+    if (!u) return;
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      return { order: toOrderView(await orders.close(id.data, 'cancelled', 'customer', u.id)) };
+    } catch (e) {
+      return handle(reply, e);
+    }
+  });
+
+  // ───────── operator ─────────
+  const op = async (req: FastifyRequest, reply: FastifyReply, fn: (id: string, body: unknown) => Promise<Order>) => {
+    const u = await needOperator(req, reply);
+    const id = idOf(req);
+    if (!u) return;
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      return { order: toOrderView(await fn(id.data, req.body)) };
+    } catch (e) {
+      return handle(reply, e);
+    }
+  };
+
+  app.get('/api/operator/orders', async (req, reply) => {
+    if (!(await needOperator(req, reply))) return;
+    const status = z.string().optional().safeParse((req.query as { status?: string }).status);
+    return { orders: (await orders.listByStatus(status.success ? (status.data as OrderStatus | undefined) : undefined)).map(toOrderView) };
+  });
+  app.post('/api/operator/orders/:id/contacted', (req, reply) => op(req, reply, (id) => orders.contacted(id)));
+  app.post('/api/operator/orders/:id/quote', (req, reply) =>
+    op(req, reply, (id, b) => {
+      const p = z.object({ price: Money }).safeParse(b);
+      if (!p.success) throw new OrderError('BAD_INPUT', 'price must be a whole number of minor units (0 for a link exchange).');
+      return orders.recordQuote(id, p.data.price, 'operator');
+    }),
+  );
+  app.post('/api/operator/orders/:id/published', (req, reply) =>
+    op(req, reply, (id, b) => {
+      const p = z.object({ liveUrl: z.string().url().max(2000) }).safeParse(b);
+      if (!p.success) throw new OrderError('BAD_INPUT', 'liveUrl must be a valid URL.');
+      return orders.markPublished(id, p.data.liveUrl, 'operator');
+    }),
+  );
+  app.post('/api/operator/orders/:id/verify', (req, reply) => op(req, reply, (id) => orders.verifyAndRelease(id, linkChecker)));
+  app.post('/api/operator/orders/:id/decline', (req, reply) => op(req, reply, (id) => orders.close(id, 'declined', 'operator')));
+  app.post('/api/operator/orders/:id/refund', (req, reply) =>
+    op(req, reply, (id, b) => orders.refundAfterRelease(id, z.object({ note: z.string().max(300) }).safeParse(b).data?.note ?? 'operator refund')),
+  );
+}

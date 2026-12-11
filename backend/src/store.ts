@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { AnalysisErrorCode, AnalysisStatusValue, AnalysisStep } from '@linktuno/shared-types';
 
+import type { TargetDetails } from '@linktuno/providers';
+
 export interface StoredTarget {
   id: string;
   analysisId: string;
@@ -9,6 +11,7 @@ export interface StoredTarget {
   nicheLabel: string;
   category: string;
   metrics: Record<string, number | string>;
+  details?: TargetDetails;
   acceptsGuestPosts: boolean | null;
   /** Never leaves the backend. Encrypted at rest in the Postgres implementation. */
   contactEmail: string | null;

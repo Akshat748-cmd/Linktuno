@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import { postgresAvailable } from '../testing/harness';
+import { addReadyUser, type Site } from '../testing/ready';
+import { setup } from '../testing/harness';
+import { siteFetcher } from '../testing/ready';
+
+describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
+  async function world() {
+    const site: Site = { tokens: {} };
+    // The publisher's live page links to the customer's page, so our link check passes.
+    const base = siteFetcher(site);
+    const fetcher: typeof base = async (url, o) => {
+      if (url.startsWith('https://pub.example/')) {
+        const body = '<html><body><a href="https://mysite.com/landing">great tool</a></body></html>';
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: Buffer.from(body), text: () => body, finalUrl: url, redirects: 0 };
+      }
+      return base(url, o);
+    };
+    const h = await setup('postgres', { fetcher, config: { WALLET_DEMO_TOPUP: 'true', OPERATOR_EMAILS: 'ops@example.com' } });
+    const r = await addReadyUser(h, site, 'cust@example.com');
+    const ops = await h.signup('ops@example.com');
+    await h.verifyEmail(ops, 'ops@example.com');
+    return { h, r, ops };
+  }
+
+  async function place(w: Awaited<ReturnType<typeof world>>, kind: 'paid' | 'exchange' = 'paid') {
+    const res = await w.r.user.post('/api/orders', { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]], kind, targetUrl: 'https://mysite.com/landing', ...(kind === 'exchange' ? { exchangeUrls: ['https://mysite.com/blog/a'] } : {}) });
+    expect(res.statusCode).toBe(201);
+    return (res.json() as { orders: { id: string }[] }).orders[0]!.id;
+  }
+
+  it('full journey: place, quote, approve (wallet hold), publish, verify, release', async () => {
+    const w = await world();
+    expect((await w.r.user.post('/api/wallet/top-up', { amount: 2_000_000 })).statusCode).toBe(200);
+    const id = await place(w);
+    expect((await w.ops.post(`/api/operator/orders/${id}/contacted`, {})).statusCode).toBe(200);
+    const q = await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 1_000_000 });
+    expect(q.json()).toMatchObject({ order: { status: 'quoted', publisherPrice: 1_000_000, fee: 150_000, total: 1_150_000 } });
+
+    const ap = await w.r.user.post(`/api/orders/${id}/approve`, {});
+    expect(ap.json()).toMatchObject({ order: { status: 'held' } });
+    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 850_000, held: 1_150_000 });
+
+    expect((await w.ops.post(`/api/operator/orders/${id}/published`, { liveUrl: 'https://pub.example/post' })).statusCode).toBe(200);
+    const v = await w.ops.post(`/api/operator/orders/${id}/verify`, {});
+    expect(v.json()).toMatchObject({ order: { status: 'released' } });
+    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 850_000, held: 0 });
+    const detail = (await w.r.user.get(`/api/orders/${id}`)).json() as { events: { to: string }[] };
+    expect(detail.events.map((e) => e.to)).toContain('released');
+  });
+
+  it('approve without enough money is a 402 and changes nothing', async () => {
+    const w = await world();
+    const id = await place(w);
+    await w.ops.post(`/api/operator/orders/${id}/contacted`, {});
+    await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 1_000_000 });
+    const ap = await w.r.user.post(`/api/orders/${id}/approve`, {});
+    expect(ap.statusCode).toBe(402);
+    expect((await w.r.user.get(`/api/orders/${id}`)).json()).toMatchObject({ order: { status: 'quoted' } });
+  });
+
+  it('operator endpoints are closed to everyone else', async () => {
+    const w = await world();
+    const id = await place(w);
+    expect((await w.r.user.post(`/api/operator/orders/${id}/quote`, { price: 5 })).statusCode).toBe(403);
+    expect((await w.r.user.get('/api/operator/orders')).statusCode).toBe(403);
+    expect((await w.h.newClient().get('/api/operator/orders')).statusCode).toBe(401);
+  });
+
+  it("users cannot see or touch each other's orders, or order from another user's analysis", async () => {
+    const w = await world();
+    const id = await place(w);
+    const other = await w.h.signup('other@example.com');
+    expect((await other.get(`/api/orders/${id}`)).statusCode).toBe(404);
+    expect((await other.post(`/api/orders/${id}/cancel`, {})).statusCode).toBe(404);
+    expect((await other.post('/api/orders', { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]], targetUrl: 'https://x.com/' })).statusCode).toBe(404);
+    expect(((await other.get('/api/orders')).json() as { orders: unknown[] }).orders).toHaveLength(0);
+  });
+
+  it('a link that is not on the publisher page is not paid out', async () => {
+    const w = await world();
+    await w.r.user.post('/api/wallet/top-up', { amount: 2_000_000 });
+    const id = await place(w);
+    await w.ops.post(`/api/operator/orders/${id}/contacted`, {});
+    await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 500_000 });
+    await w.r.user.post(`/api/orders/${id}/approve`, {});
+    // This URL is served by the default fixture (no link to mysite.com/landing on that page).
+    await w.ops.post(`/api/operator/orders/${id}/published`, { liveUrl: 'https://elsewhere.example/post' });
+    const v = await w.ops.post(`/api/operator/orders/${id}/verify`, {});
+    expect(v.json()).toMatchObject({ order: { status: 'failed_verification' } });
+    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 2_000_000, held: 0 });
+  });
+
+  it('refuses pages that are not on the customer verified domains, and exchanges with no pages offered', async () => {
+    const w = await world();
+    const base = { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]] };
+    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'https://someone-else.com/p' })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'exchange', targetUrl: 'https://mysite.com/p', exchangeUrls: [] })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'exchange', targetUrl: 'https://mysite.com/p', exchangeUrls: ['https://evil.com/x'] })).statusCode).toBe(400);
+  });
+
+  it('top-up is refused when the demo flag is off; bad amounts are rejected', async () => {
+    const h = await setup('postgres');
+    const c = await h.signup('a@example.com');
+    expect((await c.post('/api/wallet/top-up', { amount: 1000 })).statusCode).toBe(403);
+    const w = await world();
+    expect((await w.r.user.post('/api/wallet/top-up', { amount: -5 })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/wallet/top-up', { amount: 10.5 })).statusCode).toBe(400);
+  });
+
+  it('a link exchange order needs no money at all', async () => {
+    const w = await world();
+    const id = await place(w, 'exchange');
+    await w.ops.post(`/api/operator/orders/${id}/contacted`, {});
+    expect((await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 100 })).statusCode).toBe(400);
+    await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 0 });
+    expect((await w.r.user.post(`/api/orders/${id}/approve`, {})).json()).toMatchObject({ order: { status: 'held' } });
+  });
+});

@@ -1,0 +1,1 @@
+ALTER TABLE "targets" ADD COLUMN "details" jsonb DEFAULT '{}'::jsonb NOT NULL;

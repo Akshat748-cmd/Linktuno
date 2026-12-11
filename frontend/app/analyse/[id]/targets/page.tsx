@@ -6,8 +6,10 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
+import { TargetInsights } from '../../../../components/TargetInsights';
 import { Alert } from '../../../../components/Icons';
 import { ApiError, getTargets, listDomains } from '../../../../lib/api';
+import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const MAX_EXCHANGE_URLS = 3;
@@ -30,6 +32,8 @@ function exchangeUrlError(value: string, verified: string[]): string | null {
     return 'Enter a valid URL.';
   }
   const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  // No verified domain yet: the next screen walks you through verifying one, so only the format is checked here.
+  if (verified.length === 0) return null;
   if (!verified.some((d) => host === d || host.endsWith(`.${d}`))) return 'Must be on one of your verified domains.';
   return null;
 }
@@ -45,6 +49,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const [domains, setDomains] = useState<DomainView[]>([]);
   const [triedNext, setTriedNext] = useState(false);
   const [poll, setPoll] = useState(0);
+  const [askExchange, setAskExchange] = useState(false);
 
   useEffect(() => setDraft(loadDraft(id)), [id]);
   useEffect(() => {
@@ -110,7 +115,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   function next() {
     setTriedNext(true);
     if (blocked) return;
-    router.push(`/analyse/${id}/compose`);
+    router.push(`/analyse/${id}/review`);
   }
 
   if (authLoading) return <div className="col"><section className="card glass"><p className="sub">Loading…</p></section></div>;
@@ -144,7 +149,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       <Link href={`/analyse/${id}`} className="back-link">← Results</Link>
       <h1 className="res-title">Choose sites to <span className="grad-text">reach out to</span></h1>
       <p className="res-sub">
-        Select the sites you want to contact. Leave a price empty to use your category default on the next step.
+        Select the sites you want a link from. Optionally set the most you would pay for each: the site owner names the real price, and you approve it before any money moves.
       </p>
 
       <div className="sel-toolbar glass">
@@ -184,11 +189,11 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
                 <div className="t-body">
                   <div className="t-domain">{t.domain}</div>
                   <div className="t-title" title={t.title}>{t.title}</div>
+                  <TargetInsights target={t} limit={3} />
                   <div className="t-meta">
                     <span className="chip">{t.categoryLabel}</span>
-                    {Object.entries(t.metrics).slice(0, 2).map(([k, v]) => (
-                      <span key={k} className="chip">{k}: {String(v)}</span>
-                    ))}
+                    {typeof t.metrics['rank'] === 'number' && <span className="chip">Rank {Math.round(t.metrics['rank'])}</span>}
+                    {typeof t.metrics['keywordsAbove'] === 'number' && <span className="chip accent">{t.metrics['keywordsAbove']} keywords above you</span>}
                     <span className={`chip ${t.contactAvailable ? 'ok' : ''}`}>
                       <span className="dot" />
                       {t.contactStatus === 'pending' ? 'Finding contact…' : t.contactAvailable ? 'Contact available' : 'No contact found'}
@@ -199,11 +204,11 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
                 </div>
                 {on && (
                   <label className="price">
-                    <span className="sr-only">Price for {t.domain}</span>
+                    <span className="sr-only">Your budget for {t.domain}</span>
                     <span className="cur">{draft?.currency === 'USD' ? '$' : '₹'}</span>
                     <input
                       inputMode="decimal"
-                      placeholder="Default"
+                      placeholder="Max budget"
                       value={text}
                       aria-invalid={pErr ? true : undefined}
                       onChange={(e) => setPrice(t.id, e.target.value)}
@@ -230,7 +235,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           <input
             type="checkbox"
             checked={Boolean(draft?.exchangeOn)}
-            onChange={(e) => update((d) => ({ ...d, exchangeOn: e.target.checked }))}
+            onChange={(e) => (e.target.checked ? setAskExchange(true) : update((d) => ({ ...d, exchangeOn: false })))}
           />
           <span><strong>Open to link exchange</strong> <span className="muted">(optional)</span></span>
         </label>
@@ -240,10 +245,10 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
               Offer up to {MAX_EXCHANGE_URLS} pages from your site in return. They must be on a verified domain.
             </p>
             {verifiedDomains.length === 0 && (
-              <div className="hint error">You have no verified domain yet. You&apos;ll be asked to verify one before sending.</div>
+              <div className="hint error">You have no verified domain yet. You&apos;ll verify one on the next screen, before anything is sent.</div>
             )}
             {exchangeUrls.map((u, i) => {
-              const e = verifiedDomains.length ? exchangeUrlError(u, verifiedDomains) : null;
+              const e = exchangeUrlError(u, verifiedDomains);
               return (
                 <label className="field" key={i}>
                   <span className="sr-only">Exchange link {i + 1}</span>
@@ -264,6 +269,21 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           </div>
         )}
       </section>
+
+      {askExchange && (
+        <ConfirmDialog
+          title="Offer a link exchange?"
+          confirmLabel="Yes, offer exchange"
+          onCancel={() => setAskExchange(false)}
+          onConfirm={() => {
+            setAskExchange(false);
+            update((d) => ({ ...d, exchangeOn: true }));
+          }}
+        >
+          <p>A link exchange means you also link to the site owner from one of your own pages, in return for their link to you. No money moves for exchange orders.</p>
+          <p>You choose which of your verified pages to offer (up to {MAX_EXCHANGE_URLS}). Nothing is sent until you confirm on the next screen.</p>
+        </ConfirmDialog>
+      )}
 
       <div className="sticky-bar glass">
         <div>

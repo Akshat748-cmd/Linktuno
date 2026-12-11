@@ -15,6 +15,41 @@
       "when": 1796907015569,
       "tag": "0001_melted_skullbuster",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796980494552,
+      "tag": "0002_marketplace_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796980531574,
+      "tag": "0003_marketplace_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796981067692,
+      "tag": "0004_order_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796981148002,
+      "tag": "0005_order_budget_exchange",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796982418355,
+      "tag": "0006_target_details",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { createProviders } from '@linktuno/providers';
+import { PgMetricsCache } from './stores/pg-metrics-cache';
 import { AnalysisPipeline } from './analysis/runner';
 import { SendPipeline } from './campaigns/send-pipeline';
 import { createEmailProvider } from './infra/email-provider';
@@ -19,7 +20,7 @@ if (!config.REDIS_URL || !config.DATABASE_URL) {
 const infra = await createInfra(config);
 const queues = createQueues({ redisUrl: config.REDIS_URL, prefix: config.QUEUE_PREFIX, backoffMs: config.QUEUE_BACKOFF_MS });
 const fetcher = createFetcher(config, infra);
-const providers = createProviders(config);
+const providers = createProviders(config, { fetcher, ...(infra.handle ? { metricsCache: new PgMetricsCache(infra.handle.db) } : {}) });
 const sendPipeline = new SendPipeline({
   campaigns: infra.campaigns,
   analyses: infra.store,
@@ -33,6 +34,9 @@ const pipeline = new AnalysisPipeline({
   providers,
   fetcher,
   stepDelayMs: config.STEP_DELAY_MS,
+  keywordCount: config.ANALYSIS_KEYWORDS,
+  profileSites: config.SERP_PROVIDER !== 'mock',
+  quality: { minRank: config.MIN_RANK, maxSpam: config.MAX_SPAM_SCORE, lookups: config.METRICS_LOOKUPS },
   spend: infra.spend,
   log,
 });

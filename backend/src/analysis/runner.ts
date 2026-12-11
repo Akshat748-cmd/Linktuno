@@ -1,6 +1,6 @@
 import { categoryLabel, detectCategory, registrableDomain, sanitizeScraped, sameRegistrableDomain } from '@linktuno/core';
 import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
-import type { Providers } from '@linktuno/providers';
+import { SiteProfiler, extractKeywords, heuristicKeywords, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
 import type { AnalysisErrorCode } from '@linktuno/shared-types';
 import { extractSiteSignals, looksJsOnly } from './extract';
 import { COST, type SpendTracker } from '../infra/spend';
@@ -36,6 +36,12 @@ const ERROR_MESSAGES: Record<AnalysisErrorCode, string> = {
 const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
 
 export interface RunnerDeps {
+  /** Search phrases checked per analysis. Default 15. */
+  keywordCount?: number;
+  /** Read each target's homepage for its industries. On for real data; off for the fake mock sites. */
+  profileSites?: boolean;
+  /** Authority filter; only used when providers.metrics is set. */
+  quality?: { minRank: number; maxSpam: number; lookups: number };
   store: AnalysisStore;
   providers: Providers;
   fetcher: SafeFetcher;
@@ -52,6 +58,86 @@ export class AnalysisPipeline {
   private async findContact(domain: string) {
     await this.deps.spend?.add(COST.contactLookup);
     return this.deps.providers.contacts.findContact(domain);
+  }
+
+  /**
+   * With a metrics provider: only the first `lookups` candidates (already ordered by "keywords above you") are checked,
+   * in small parallel batches; each paid lookup is counted in the spend tracker, cache hits are free. A site whose
+   * metrics cannot be fetched is dropped (we do not show unverified quality). Without one, candidates pass unchanged.
+   */
+  private async vet(candidates: Candidate[]): Promise<Candidate[]> {
+    const { providers, quality, spend } = this.deps;
+    if (!providers.metrics || !quality) return candidates;
+    const pool = candidates.slice(0, quality.lookups);
+    const out: Candidate[] = [];
+    for (let i = 0; i < pool.length; i += 4) {
+      const batch = await Promise.all(
+        pool.slice(i, i + 4).map(async (c) => {
+          try {
+            const r = await (providers.metrics as NonNullable<Providers['metrics']>).getMetrics(c.domain);
+            if (!r.fromCache) await spend?.add(COST.metricsLookup);
+            if (!r.metrics || !passesQuality(r.metrics, quality)) return null;
+            const m = r.metrics;
+            return { ...c, metrics: { ...c.metrics, rank: m.rank, spamScore: m.spamScore, backlinks: m.backlinks, referringDomains: m.referringDomains, metricsDate: m.fetchedAt.slice(0, 10) } };
+          } catch (err) {
+            this.deps.log.error({ err, domain: c.domain }, 'metrics lookup failed');
+            return null;
+          }
+        }),
+      );
+      for (const c of batch) if (c) out.push(c);
+    }
+    return out;
+  }
+
+  /**
+   * Reads each candidate's homepage to learn which industries it covers (and its real title). Small parallel batches,
+   * robots.txt respected; a site that cannot be read keeps its other data and simply shows no industries.
+   */
+  private async profile(candidates: Candidate[]): Promise<Candidate[]> {
+    if (!this.deps.profileSites) return candidates;
+    const profiler = new SiteProfiler({ fetcher: this.deps.fetcher });
+    const out: Candidate[] = [];
+    for (let i = 0; i < candidates.length; i += 6) {
+      out.push(
+        ...(await Promise.all(
+          candidates.slice(i, i + 6).map(async (c) => {
+            const p = await profiler.profile(c.domain);
+            if (!p) return c;
+            return { ...c, title: p.title || c.title, details: { ...c.details, industries: p.industries } };
+          }),
+        )),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Search phrases that describe the user's business. The model is asked first; if there is none, or it fails or
+   * returns junk, built-in heuristics are used so an analysis never fails because of the model.
+   * On a resumed analysis the page is not in memory, so it is fetched again (cheap, same safe fetcher).
+   */
+  private async keywordsFor(url: string, known: SiteSummary | null, niche: string): Promise<string[]> {
+    const { providers, fetcher, keywordCount = 15 } = this.deps;
+    let site = known;
+    if (!site) {
+      try {
+        const res = await fetcher(url, { acceptContentTypes: ['text/html', 'application/xhtml+xml'] });
+        if (res.status < 400) site = extractSiteSignals(res.text());
+      } catch {
+        site = null;
+      }
+    }
+    if (!site) return [niche.toLowerCase()];
+    if (providers.llm) {
+      try {
+        return (await extractKeywords(providers.llm, site, { max: keywordCount })).keywords;
+      } catch (err) {
+        this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
+      }
+    }
+    const h = heuristicKeywords(site, keywordCount);
+    return h.length > 0 ? h : [niche.toLowerCase()];
   }
 
   /**
@@ -136,6 +222,7 @@ export class AnalysisPipeline {
       // 1. fetch site
       let category = analysis.category;
       let niche = analysis.niche;
+      let summary: SiteSummary | null = null;
       if (!category) {
         const res = await fetcher(analysis.inputUrl, { acceptContentTypes: ['text/html', 'application/xhtml+xml'] }).catch((e) => {
           if (e instanceof SafeFetchError) throw new PipelineError('UNREACHABLE', ERROR_MESSAGES.UNREACHABLE);
@@ -154,6 +241,7 @@ export class AnalysisPipeline {
 
         const signals = extractSiteSignals(res.text());
         if (looksJsOnly(signals)) throw new PipelineError('JS_ONLY', ERROR_MESSAGES.JS_ONLY);
+        summary = signals;
         await sleep(stepDelayMs);
 
         // 2. detect niche / category
@@ -174,7 +262,8 @@ export class AnalysisPipeline {
 
       // 3. competitors (own registrable domain excluded, duplicates removed)
       await store.update(id, { step: 'finding_competitors' });
-      const candidates = await providers.serp.findCompetitors({ niche, category, ownDomain: analysis.analysedDomain, limit: MAX_TARGETS });
+      const keywords = providers.serp.needsKeywords ? await this.keywordsFor(analysis.inputUrl, summary, niche) : undefined;
+      const candidates = await providers.serp.findCompetitors({ niche, category, ownDomain: analysis.analysedDomain, limit: MAX_TARGETS, ...(keywords ? { keywords } : {}) });
       await this.deps.spend?.add(COST.serpQuery);
       const seen = new Set<string>();
       const unique = candidates.filter((c) => {
@@ -185,11 +274,14 @@ export class AnalysisPipeline {
       });
       await sleep(stepDelayMs);
 
+      // 3b. authority: look up rank / spam score for the best candidates, drop weak or spammy sites.
+      const vetted = await this.profile(await this.vet(unique));
+
       // 4. contacts: only for the 3 shown to anonymous users; authenticated owners get all contacts immediately.
       await store.update(id, { step: 'finding_contacts' });
-      const contactLimit = analysis.userId ? unique.length : ANON_CONTACT_LOOKUPS;
+      const contactLimit = analysis.userId ? vetted.length : ANON_CONTACT_LOOKUPS;
       const targets: Omit<StoredTarget, 'id' | 'analysisId'>[] = [];
-      for (const [i, c] of unique.entries()) {
+      for (const [i, c] of vetted.entries()) {
         const lookup = i < contactLimit ? await this.findContact(c.domain) : undefined;
         targets.push({
           domain: sanitizeScraped(c.domain),
@@ -197,6 +289,7 @@ export class AnalysisPipeline {
           nicheLabel: sanitizeScraped(c.nicheLabel, 80),
           category: c.category,
           metrics: c.metrics,
+          ...(c.details ? { details: c.details } : {}),
           acceptsGuestPosts: c.acceptsGuestPosts,
           contactEmail: lookup?.email ?? null,
           contactSource: lookup?.source ?? null,

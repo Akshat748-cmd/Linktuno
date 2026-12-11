@@ -24,6 +24,9 @@ const env = {
   QUEUE_BACKOFF_MS: '100',
   ANALYSES_PER_HOUR: '1000',
   LOG_LEVEL: 'warn',
+  WALLET_DEMO_TOPUP: 'true',
+  OPERATOR_EMAILS: 'ops@e2e.test',
+  RECIPIENT_COOLDOWN_DAYS: '0',
 };
 
 export default defineConfig({

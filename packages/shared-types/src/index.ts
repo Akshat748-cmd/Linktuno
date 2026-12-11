@@ -86,6 +86,9 @@ export interface TargetView {
   category: string;
   categoryLabel: string;
   metrics: Record<string, number | string>;
+  /** Search phrases this site ranks for (best first) and the industries it says it works in. */
+  rankingKeywords: { keyword: string; position: number; yourPosition: number | null }[];
+  industries: { id: string; label: string }[];
   acceptsGuestPosts: boolean | null;
   contactAvailable: boolean;
   /** pending = lookup still running (only for an owner's list right after claim). */
