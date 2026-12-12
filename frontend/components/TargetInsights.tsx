@@ -18,6 +18,31 @@ export function formatContactLabel(t: Pick<TargetView, 'contactAvailable' | 'con
   return t.contactMask ? `${t.contactMask}${sourceLabel}` : `Contact available${sourceLabel}`;
 }
 
+export function CheckedKeywordsBar({ keywords }: { keywords?: string[] }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!keywords || keywords.length === 0) return null;
+  const visible = expanded ? keywords : keywords.slice(0, 8);
+  return (
+    <div className="card glass" style={{ padding: '12px 16px', marginBottom: 18 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>
+          Google keywords checked ({keywords.length})
+        </span>
+        {keywords.length > 8 && (
+          <button type="button" className="linklike" style={{ fontSize: 12.5 }} onClick={() => setExpanded((v) => !v)}>
+            {expanded ? 'Show fewer' : `Show all ${keywords.length}`}
+          </button>
+        )}
+      </div>
+      <div className="industry-row" aria-label="Google keywords checked for your site">
+        {visible.map((kw) => (
+          <span key={kw} className="chip">{kw}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Where the site is strong: the keywords it ranks for (vs. yours) and optionally the industries it works in.
  * Industries default to hidden on preview/selection cards (`showIndustries = false`) and appear on the final review screen.
@@ -49,9 +74,9 @@ export function TargetInsights({
             const above = k.yourPosition === null || k.position < k.yourPosition;
             return (
               <li key={k.keyword} className={above ? 'above' : ''}>
-                <span className="kw">{k.keyword}</span>
-                <span className="pos">#{k.position}</span>
-                <span className="you">{k.yourPosition === null ? 'you: not in top results' : `you: #${k.yourPosition}`}</span>
+                <span className="kw" title="Google search keyword">{k.keyword}</span>
+                <span className="pos" title="Organic position on Google">Rank #{k.position}</span>
+                <span className="you">{k.yourPosition === null ? 'your site: not in top 20' : `your site: Rank #${k.yourPosition}`}</span>
               </li>
             );
           })}

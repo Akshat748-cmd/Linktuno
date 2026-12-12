@@ -57,13 +57,13 @@ export default function AnalysePage({ params }: { params: Promise<{ id: string }
     };
   }, [id, user, view, refresh]);
 
-  // Retry rule: re-poll the same analysis, unless it failed: then start a fresh one (served from cache where possible).
-  async function startNew() {
+  // Retry rule: re-poll the same analysis, unless it failed or the user asked for a fresh live re-check.
+  async function startNew(fresh = false) {
     if (!view) return;
     setRetrying(true);
     setRetryError(null);
     try {
-      const res = await createAnalysis(view.inputUrl);
+      const res = await createAnalysis(view.inputUrl, undefined, fresh);
       saveClaimToken(res.analysisId, res.claimToken);
       router.push(`/analyse/${res.analysisId}`);
     } catch (e) {
@@ -84,7 +84,8 @@ export default function AnalysePage({ params }: { params: Promise<{ id: string }
       {phase === 'done' && view && (
         <>
           {claimError && <p className="hint error" style={{ marginTop: 0, marginBottom: 14 }}>{claimError}</p>}
-          <Results view={view} onNewAnalysis={startNew} />
+          {retryError && <p className="hint error" style={{ marginTop: 0, marginBottom: 14 }}>{retryError}</p>}
+          <Results view={view} onNewAnalysis={() => startNew(false)} onRefreshFresh={() => startNew(true)} refreshing={retrying} />
         </>
       )}
 
@@ -92,7 +93,7 @@ export default function AnalysePage({ params }: { params: Promise<{ id: string }
         <Problem
           title="We couldn't analyse that site"
           message={view?.error?.message ?? 'Something went wrong.'}
-          primary={{ label: retrying ? 'Starting…' : 'Try again', onClick: startNew, disabled: retrying }}
+          primary={{ label: retrying ? 'Starting…' : 'Try again', onClick: () => startNew(false), disabled: retrying }}
           error={retryError}
         />
       )}

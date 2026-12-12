@@ -22,6 +22,8 @@ export const ValidateUrlRequest = z.object({ url: z.string().max(4096) });
 export const CreateAnalysisRequest = z.object({
   url: z.string().max(4096),
   captchaToken: z.string().max(4096).optional(),
+  /** Bypass the 24h domain cache and run a fresh live SERP + contact check. */
+  fresh: z.boolean().optional(),
 });
 export const SetCategoryRequest = z.object({ category: z.enum(CATEGORY_IDS) });
 const noLineBreaks = (v: string) => !/[\r\n\u2028\u2029]/.test(v);
@@ -139,6 +141,8 @@ export interface AnalysisView {
   categoryLabel: string | null;
   /** Authority / rank of the user's own analysed domain (used for link-exchange peer matching). */
   ownRank: number | null;
+  /** Google search phrases checked during competitor/publisher discovery. */
+  checkedKeywords?: string[];
   needsCategory: boolean;
   error: { code: AnalysisErrorCode; message: string } | null;
   competitors: TargetView[];

@@ -4,6 +4,7 @@ import { PgMetricsCache } from './stores/pg-metrics-cache';
 import { AnalysisPipeline } from './analysis/runner';
 import { SendPipeline } from './campaigns/send-pipeline';
 import { createEmailProvider } from './infra/email-provider';
+import { resolveCachePolicy } from './app';
 import { loadConfig } from './config';
 import { createFetcher, createInfra } from './infra/bootstrap';
 import { createQueues } from './queue/queues';
@@ -29,6 +30,15 @@ const sendPipeline = new SendPipeline({
   config,
   log,
 });
+const { cacheScope, cacheTtlMs } = resolveCachePolicy(config);
+if (infra.store.purgeStaleCache) {
+  try {
+    const cleared = await infra.store.purgeStaleCache(cacheTtlMs === 0 ? undefined : cacheScope);
+    if (cleared > 0) log.info({ cleared }, 'purged stale domain_cache rows on worker startup');
+  } catch (err) {
+    log.error({ err }, 'worker startup domain_cache purge failed');
+  }
+}
 const pipeline = new AnalysisPipeline({
   store: infra.store,
   providers,
@@ -37,6 +47,8 @@ const pipeline = new AnalysisPipeline({
   keywordCount: config.ANALYSIS_KEYWORDS,
   profileSites: config.SERP_PROVIDER !== 'mock',
   quality: { minRank: config.MIN_RANK, maxSpam: config.MAX_SPAM_SCORE, lookups: config.METRICS_LOOKUPS },
+  ...(cacheScope ? { cacheScope } : {}),
+  ...(cacheTtlMs !== undefined ? { cacheTtlMs } : {}),
   spend: infra.spend,
   log,
 });

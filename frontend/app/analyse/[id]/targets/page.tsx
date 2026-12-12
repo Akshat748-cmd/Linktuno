@@ -8,7 +8,7 @@ import { use, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
 import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { Alert } from '../../../../components/Icons';
-import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
+import { CheckedKeywordsBar, formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
 import { ApiError, getAnalysis, getTargets, getTopicIdeas, listDomains } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
@@ -193,6 +193,8 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       <p className="res-sub">
         Select the sites you want a link from. Set a max budget for paid placements, propose a peer link exchange, or pitch a free editorial guest article.
       </p>
+
+      <CheckedKeywordsBar keywords={analysis?.checkedKeywords} />
 
       <div className="sel-toolbar glass">
         <label className="check">

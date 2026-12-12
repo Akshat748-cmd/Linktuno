@@ -5,7 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import { normalizeUrl, utcDay } from '@linktuno/core';
 import { createSafeFetch, type SafeFetcher } from '@linktuno/net';
 import { PgMetricsCache } from './stores/pg-metrics-cache';
-import { createProviders, suggestEditorialTopics, type Providers } from '@linktuno/providers';
+import { createProviders, DISCOVERY_FINGERPRINT, suggestEditorialTopics, type Providers } from '@linktuno/providers';
 import {
   ClaimAnalysisRequest,
   CreateAnalysisRequest,
@@ -77,6 +77,20 @@ function startOfUtcDay(now = new Date()): Date {
   return new Date(`${utcDay(now)}T00:00:00.000Z`);
 }
 
+export function resolveCachePolicy(config: Pick<Config, 'NODE_ENV' | 'DOMAIN_CACHE_MINUTES' | 'SERP_PROVIDER' | 'METRICS_PROVIDER' | 'SERP_LOCATION_CODE' | 'SERP_LANGUAGE'>): {
+  cacheScope: string | undefined;
+  cacheTtlMs: number | undefined;
+} {
+  const cacheScope =
+    config.SERP_PROVIDER !== 'mock' || config.METRICS_PROVIDER !== 'none'
+      ? `${DISCOVERY_FINGERPRINT}:${config.SERP_PROVIDER}:${config.METRICS_PROVIDER}:${config.SERP_LOCATION_CODE}:${config.SERP_LANGUAGE}`
+      : undefined;
+  const minutes =
+    config.DOMAIN_CACHE_MINUTES ??
+    (config.NODE_ENV === 'development' ? 0 : config.NODE_ENV === 'production' ? 30 : undefined);
+  return { cacheScope, cacheTtlMs: minutes !== undefined ? minutes * 60_000 : undefined };
+}
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { config } = deps;
   const app = Fastify({
@@ -98,8 +112,22 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const auth = deps.auth ?? createAuth({ config, mailer, ...(deps.db ? { db: deps.db } : {}) });
   const fetcher = deps.fetcher ?? createSafeFetch({ userAgent: `LinktunoBot/1.0 (+${config.BOT_CONTACT_URL})` });
   const providers = deps.providers ?? createProviders(config, { fetcher, ...(deps.db ? { metricsCache: new PgMetricsCache(deps.db) } : {}) });
+  const { cacheScope, cacheTtlMs } = resolveCachePolicy(config);
   const runner =
-    deps.runner ?? new InlineRunner({ store, providers, fetcher, stepDelayMs: config.STEP_DELAY_MS, keywordCount: config.ANALYSIS_KEYWORDS, profileSites: config.SERP_PROVIDER !== 'mock', quality: { minRank: config.MIN_RANK, maxSpam: config.MAX_SPAM_SCORE, lookups: config.METRICS_LOOKUPS }, spend, log: app.log });
+    deps.runner ??
+    new InlineRunner({
+      store,
+      providers,
+      fetcher,
+      stepDelayMs: config.STEP_DELAY_MS,
+      keywordCount: config.ANALYSIS_KEYWORDS,
+      profileSites: config.SERP_PROVIDER !== 'mock',
+      quality: { minRank: config.MIN_RANK, maxSpam: config.MAX_SPAM_SCORE, lookups: config.METRICS_LOOKUPS },
+      ...(cacheScope ? { cacheScope } : {}),
+      ...(cacheTtlMs !== undefined ? { cacheTtlMs } : {}),
+      spend,
+      log: app.log,
+    });
 
   await app.register(helmet, { contentSecurityPolicy: false }); // CSP is set by the frontend (HTML origin)
   await app.register(rateLimit, {
@@ -232,6 +260,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       analysedDomain: url.analysedDomain,
       ipHash: ipHash(req.ip),
       userId: sessionUser?.id ?? null,
+      ...(body.data.fresh ? { fresh: true } : {}),
     });
     try {
       await runner.start(analysis.id);

@@ -52,8 +52,11 @@ async function request<T>(path: string, init: RequestInit = {}, token?: string |
   return (await res.json()) as T;
 }
 
-export const createAnalysis = (url: string, captchaToken?: string) =>
-  request<CreateAnalysisResponse>('/api/analyses', { method: 'POST', body: JSON.stringify({ url, captchaToken }) });
+export const createAnalysis = (url: string, captchaToken?: string, fresh?: boolean) =>
+  request<CreateAnalysisResponse>('/api/analyses', {
+    method: 'POST',
+    body: JSON.stringify({ url, captchaToken, ...(fresh ? { fresh: true } : {}) }),
+  });
 
 export const getAnalysis = (id: string, token?: string | null) => request<AnalysisView>(`/api/analyses/${id}`, {}, token);
 

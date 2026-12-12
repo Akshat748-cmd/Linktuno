@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { sql } from 'drizzle-orm';
-import { buildApp } from './app';
+import { buildApp, resolveCachePolicy } from './app';
 import { loadConfig } from './config';
 import { createFetcher, createInfra, usesQueue } from './infra/bootstrap';
 import { SmtpMailer } from './infra/mailer';
@@ -45,6 +45,16 @@ const app = await buildApp({
 if (!config.DATABASE_URL) app.log.warn('DATABASE_URL not set: using IN-MEMORY stores. Data is lost on restart (dev only).');
 if (!config.REDIS_URL) app.log.warn('REDIS_URL not set: rate limits and spend counters are per-process (dev only).');
 app.log.info(queues ? 'jobs: queued (run `npm run dev:worker` / the worker process)' : 'jobs: in-process (no worker needed)');
+
+const { cacheScope, cacheTtlMs } = resolveCachePolicy(config);
+if (store.purgeStaleCache) {
+  try {
+    const cleared = await store.purgeStaleCache(cacheTtlMs === 0 ? undefined : cacheScope);
+    if (cleared > 0) app.log.info({ cleared }, 'purged stale domain_cache rows on startup');
+  } catch (err) {
+    app.log.error({ err }, 'startup domain_cache purge failed');
+  }
+}
 
 // Without a worker (inline mode) the API runs the retention job itself. With a worker, the worker owns it.
 async function runCleanup() {

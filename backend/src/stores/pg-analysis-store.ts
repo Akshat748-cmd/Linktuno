@@ -48,7 +48,7 @@ export class PgAnalysisStore implements AnalysisStore {
     this.hashSecret = opts.hashSecret;
   }
 
-  async create(input: { inputUrl: string; analysedDomain: string; ipHash: string | null; userId?: string | null }) {
+  async create(input: { inputUrl: string; analysedDomain: string; ipHash: string | null; userId?: string | null; fresh?: boolean }) {
     const claimToken = randomBytes(32).toString('base64url');
     const anonymous = !input.userId;
     const [row] = await this.db
@@ -60,6 +60,7 @@ export class PgAnalysisStore implements AnalysisStore {
         inputUrl: input.inputUrl,
         analysedDomain: input.analysedDomain,
         ipHash: input.ipHash,
+        ...(input.fresh ? { state: { fresh: true } } : {}),
       })
       .returning();
     if (!row) throw new Error('insert failed');
@@ -107,7 +108,12 @@ export class PgAnalysisStore implements AnalysisStore {
     if (patch.category !== undefined) set.category = patch.category;
     if (patch.redirectedFrom !== undefined) set.redirectedFrom = patch.redirectedFrom;
     if (patch.analysedDomain !== undefined) set.analysedDomain = patch.analysedDomain;
-    if (patch.ownRank !== undefined) set.state = { ownRank: patch.ownRank };
+    if (patch.ownRank !== undefined || patch.keywords !== undefined) {
+      const statePatch: Record<string, unknown> = {};
+      if (patch.ownRank !== undefined) statePatch['ownRank'] = patch.ownRank;
+      if (patch.keywords !== undefined) statePatch['keywords'] = patch.keywords;
+      set.state = sql`coalesce(${analyses.state}, '{}'::jsonb) || ${JSON.stringify(statePatch)}::jsonb`;
+    }
     if (Object.keys(set).length === 0) return;
     await this.db.update(analyses).set(set).where(eq(analyses.id, id));
   }
@@ -177,11 +183,18 @@ export class PgAnalysisStore implements AnalysisStore {
     const [row] = await this.db.select().from(domainCache).where(eq(domainCache.domain, domain)).limit(1);
     if (!row) return null;
     if (row.expiresAt.getTime() <= Date.now()) return null;
-    const p = row.payload as { niche: string; category: string; ownRank?: number | null; targets: Array<NewTarget & { contactEmailEnc?: string | null }> };
+    const p = row.payload as {
+      niche: string;
+      category: string;
+      ownRank?: number | null;
+      keywords?: string[];
+      targets: Array<NewTarget & { contactEmailEnc?: string | null }>;
+    };
     return {
       niche: p.niche,
       category: p.category,
       ownRank: p.ownRank ?? null,
+      ...(Array.isArray(p.keywords) ? { keywords: p.keywords } : {}),
       expiresAt: row.expiresAt.getTime(),
       targets: await Promise.all(
         p.targets.map(async ({ contactEmailEnc, ...t }) => {
@@ -196,12 +209,17 @@ export class PgAnalysisStore implements AnalysisStore {
     };
   }
 
-  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>) {
+  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>, ttlMs: number = CACHE_TTL_MS) {
+    if (ttlMs <= 0) {
+      await this.db.delete(domainCache).where(eq(domainCache.domain, domain));
+      return;
+    }
     // Contact emails inside the cached payload are encrypted too (and no `@` hints stored in plaintext cache JSON).
     const payload = {
       niche: value.niche,
       category: value.category,
       ownRank: value.ownRank ?? null,
+      ...(value.keywords ? { keywords: value.keywords } : {}),
       targets: await Promise.all(
         value.targets.map(async ({ contactEmail, contactMask: _m, details, ...t }) => {
           const cleanDetails = details ? { ...details } : undefined;
@@ -214,11 +232,24 @@ export class PgAnalysisStore implements AnalysisStore {
         }),
       ),
     };
-    const expiresAt = new Date(Date.now() + CACHE_TTL_MS);
+    const expiresAt = new Date(Date.now() + ttlMs);
     await this.db
       .insert(domainCache)
       .values({ domain, payload, expiresAt })
       .onConflictDoUpdate({ target: domainCache.domain, set: { payload, expiresAt } });
+  }
+
+  async purgeStaleCache(keepScope?: string): Promise<number> {
+    if (!keepScope) {
+      const removed = await this.db.delete(domainCache).returning({ d: domainCache.domain });
+      return removed.length;
+    }
+    const pattern = `%#${keepScope}`;
+    const removed = await this.db
+      .delete(domainCache)
+      .where(sql`${domainCache.domain} not like ${pattern}`)
+      .returning({ d: domainCache.domain });
+    return removed.length;
   }
 
   async purgeExpired(now: Date = new Date()): Promise<PurgeResult> {
@@ -315,6 +346,16 @@ export class PgAnalysisStore implements AnalysisStore {
     return typeof st?.ownRank === 'number' && Number.isFinite(st.ownRank) ? st.ownRank : null;
   }
 
+  private readFresh(r: AnalysisRow): boolean {
+    const st = r.state as { fresh?: unknown } | null;
+    return st?.fresh === true;
+  }
+
+  private readKeywords(r: AnalysisRow): string[] {
+    const st = r.state as { keywords?: unknown } | null;
+    return Array.isArray(st?.keywords) ? st.keywords.filter((k): k is string => typeof k === 'string') : [];
+  }
+
   private toAnalysisWithoutDecryption(r: AnalysisRow, trows: TargetRowNoEnc[]): StoredAnalysis {
     return {
       id: r.id,
@@ -327,6 +368,8 @@ export class PgAnalysisStore implements AnalysisStore {
       niche: r.niche,
       category: r.category,
       ownRank: this.readOwnRank(r),
+      keywords: this.readKeywords(r),
+      fresh: this.readFresh(r),
       status: r.status as AnalysisStatusValue,
       step: (r.step ?? null) as AnalysisStep | null,
       error: (r.error ?? null) as { code: AnalysisErrorCode; message: string } | null,
@@ -348,6 +391,8 @@ export class PgAnalysisStore implements AnalysisStore {
       niche: r.niche,
       category: r.category,
       ownRank: this.readOwnRank(r),
+      keywords: this.readKeywords(r),
+      fresh: this.readFresh(r),
       status: r.status as AnalysisStatusValue,
       step: (r.step ?? null) as AnalysisStep | null,
       error: (r.error ?? null) as { code: AnalysisErrorCode; message: string } | null,

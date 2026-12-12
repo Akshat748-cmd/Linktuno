@@ -114,6 +114,18 @@ describe.each(KINDS)('analysis flow [%s]', (kind) => {
     const b = await h.create(c, 'cached-site.com');
     await h.waitFor(c, b.analysisId, (v) => v.status === 'done', b.claimToken);
     expect(fetches).toBe(1);
+
+    const freshRes = await c.post('/api/analyses', { url: 'cached-site.com', fresh: true });
+    expect(freshRes.statusCode).toBe(201);
+    const freshBody = freshRes.json<{ analysisId: string; claimToken: string }>();
+    await h.waitFor(c, freshBody.analysisId, (v) => v.status === 'done', freshBody.claimToken);
+    expect(fetches).toBe(2);
+
+    // Auto-purge removes rows that do not match the active discovery fingerprint scope.
+    if (h.store.purgeStaleCache) {
+      expect(await h.store.purgeStaleCache('new-fingerprint:openseo:none:2356:en')).toBeGreaterThanOrEqual(1);
+      expect(await h.store.getCache('cached-site.com')).toBeNull();
+    }
   });
 });
 

@@ -54,6 +54,7 @@ export function toAnalysisView(
     category: a.category,
     categoryLabel: a.category ? categoryLabel(a.category) : null,
     ownRank: a.ownRank ?? null,
+    checkedKeywords: a.keywords ?? [],
     needsCategory: a.status === 'needs_category',
     error: a.error,
     competitors: visible.map((t) => toTargetView(t, catalogByDomain)),

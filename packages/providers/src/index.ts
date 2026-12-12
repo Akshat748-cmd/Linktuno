@@ -1,13 +1,40 @@
 import { MockCaptchaProvider, MockContactProvider, MockEmailProvider, MockSerpProvider } from './mock';
 import { createLlmProvider, type LlmEnv } from './llm-factory';
 import { TurnstileCaptchaProvider } from './turnstile';
+import { createHash } from 'node:crypto';
 import { resolve as resolveDns } from 'node:dns/promises';
+import { INDUSTRIES } from '@linktuno/core';
 import type { SafeFetcher } from '@linktuno/net';
 import { OpenSeoClient, type FetchLike } from './openseo';
 import { CachedMetricsProvider, InMemoryMetricsCache, OpenSeoMetricsProvider, type MetricsCache, type MetricsProvider } from './metrics';
-import { OpenSeoSerpProvider } from './serp-openseo';
 import { SiteContactProvider } from './site-contacts';
+import { SiteProfiler } from './site-profile';
+import { heuristicKeywords } from './keywords';
+import { detectSiteType, isPlatform, isTrainingInstitute, normalizeDomain, rankCandidates } from './discovery';
+import { OpenSeoSerpProvider, parseCompetitor, parseSerpResults } from './serp-openseo';
 import type { ContactProvider, Providers, SerpProvider } from './types';
+
+/**
+ * Automatic code fingerprint of the discovery, filtering, keyword, and SERP-parsing rules.
+ * Changes automatically whenever any discovery/filter code changes, invalidating stale DB cache rows on deploy.
+ */
+export const DISCOVERY_FINGERPRINT = createHash('sha256')
+  .update(
+    [
+      isPlatform,
+      isTrainingInstitute,
+      detectSiteType,
+      rankCandidates,
+      heuristicKeywords,
+      parseSerpResults,
+      SiteProfiler.prototype.profile,
+      JSON.stringify(INDUSTRIES),
+    ]
+      .map(String)
+      .join('\n'),
+  )
+  .digest('hex')
+  .slice(0, 10);
 
 export * from './types';
 export * from './mock';
@@ -18,13 +45,13 @@ export { ClaudeLlmProvider, CLAUDE_DEFAULT_MODEL } from './llm-claude';
 export { GeminiLlmProvider, GEMINI_DEFAULT_MODEL } from './llm-gemini';
 export { createLlmProvider, type LlmEnv } from './llm-factory';
 export { SiteContactProvider, CONTACT_PATHS } from './site-contacts';
-export { heuristicKeywords } from './keywords';
+export { heuristicKeywords };
 export * from './metrics';
 export { SiteProfiler, type SiteProfile } from './site-profile';
 export { extractEmails, rankEmails } from './emails';
 export { OpenSeoClient, OpenSeoError, OPENSEO_DEFAULT_URL } from './openseo';
-export { OpenSeoSerpProvider, parseCompetitor } from './serp-openseo';
-export { rankCandidates, isPlatform, normalizeDomain, detectSiteType } from './discovery';
+export { OpenSeoSerpProvider, parseCompetitor, parseSerpResults };
+export { rankCandidates, isPlatform, isTrainingInstitute, normalizeDomain, detectSiteType };
 
 export interface ProviderEnv extends LlmEnv {
   PROVIDER_MODE: 'mock' | 'live';

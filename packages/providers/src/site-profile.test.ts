@@ -25,6 +25,27 @@ describe('SiteProfiler', () => {
     expect(await new SiteProfiler({ fetcher: blocked }).profile('x.example')).toBeNull();
     expect(await new SiteProfiler({ fetcher: fetcherFor({}) }).profile('y.example')).toBeNull();
   });
+
+  it('classifies software/AI blogs by core title & H1 without picking up false body tags like delivery/compliance/healthcare', async () => {
+    const saasPage = `<html><head>
+      <title>Acme AI | AI App Development & Custom Software Blog</title>
+      <meta name="description" content="Practical guides on AI app development, LLM agents, and mobile app architecture." />
+    </head><body>
+      <h1>AI App Development Insights</h1>
+      <p>We ensure on-time delivery, SOC2 legal compliance, top engineering talent, and social media sharing.
+         Trusted by 50 healthcare clinics, banking teams, and hotel booking startups.</p>
+      <footer><a>Legal</a><a>Compliance</a><a>Media Kit</a></footer>
+    </body></html>`;
+    const p = await new SiteProfiler({
+      fetcher: fetcherFor({ '/': { body: saasPage }, '/robots.txt': { status: 404, body: '' } }),
+    }).profile('acme-ai.example');
+    expect(p?.industries).toEqual(expect.arrayContaining(['software', 'ai']));
+    expect(p?.industries).not.toContain('logistics');
+    expect(p?.industries).not.toContain('legal');
+    expect(p?.industries).not.toContain('healthcare');
+    expect(p?.industries).not.toContain('banking');
+    expect(p?.industries).not.toContain('travel');
+  });
 });
 
 describe('rankingKeywords', () => {

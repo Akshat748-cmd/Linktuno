@@ -1,4 +1,4 @@
-CREATE TABLE "publisher_catalog" (
+CREATE TABLE IF NOT EXISTS "publisher_catalog" (
 	"domain" text PRIMARY KEY NOT NULL,
 	"accepts_paid" boolean DEFAULT false NOT NULL,
 	"paid_price_minor" bigint,
@@ -12,6 +12,6 @@ CREATE TABLE "publisher_catalog" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-ALTER TABLE "orders" ADD COLUMN "pitch_topics" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
-ALTER TABLE "orders" ADD COLUMN "sample_urls" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
-ALTER TABLE "orders" ADD COLUMN "accepted_topic" text;
+ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "pitch_topics" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "sample_urls" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "accepted_topic" text;

@@ -37,6 +37,10 @@ export interface StoredAnalysis {
   niche: string | null;
   category: string | null;
   ownRank?: number | null;
+  /** Google search keywords checked during target discovery. */
+  keywords?: string[];
+  /** When true, bypasses the 24h domain cache and refreshes it with live results. */
+  fresh?: boolean;
   status: AnalysisStatusValue;
   step: AnalysisStep | null;
   error: { code: AnalysisErrorCode; message: string } | null;
@@ -49,13 +53,16 @@ export interface CachedAnalysis {
   niche: string;
   category: string;
   ownRank?: number | null;
+  keywords?: string[];
   targets: Omit<StoredTarget, 'id' | 'analysisId'>[];
   expiresAt: number;
 }
 
 /** Persistence port. The in-memory version below is for dev/tests; Postgres implements the same interface. */
 export interface AnalysisStore {
-  create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }): Promise<{ analysis: StoredAnalysis; claimToken: string }>;
+  create(
+    input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null; fresh?: boolean },
+  ): Promise<{ analysis: StoredAnalysis; claimToken: string }>;
   /** Pass `{ decryptContacts: false }` in HTTP API routes so `contact_email_enc` is only decrypted inside workers (ADR-006). */
   get(id: string, opts?: { decryptContacts?: boolean }): Promise<StoredAnalysis | null>;
   update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>): Promise<void>;
@@ -77,7 +84,9 @@ export interface AnalysisStore {
   /** Atomic: only succeeds while status === 'needs_category'. */
   setCategoryIfAwaiting(id: string, category: string): Promise<boolean>;
   getCache(domain: string): Promise<CachedAnalysis | null>;
-  putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>): Promise<void>;
+  putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>, ttlMs?: number): Promise<void>;
+  /** Deletes all cached rows (when `keepScope` is omitted) or rows not matching `#${keepScope}`. */
+  purgeStaleCache?(keepScope?: string): Promise<number>;
 }
 
 export interface PurgeResult {
@@ -108,7 +117,7 @@ export class InMemoryAnalysisStore implements AnalysisStore {
 
   constructor(private readonly hashSecret = 'dev-only-change-me-dev-only-change-me') {}
 
-  async create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }) {
+  async create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null; fresh?: boolean }) {
     const claimToken = randomBytes(32).toString('base64url');
     const analysis: StoredAnalysis = {
       id: randomUUID(),
@@ -120,6 +129,7 @@ export class InMemoryAnalysisStore implements AnalysisStore {
       redirectedFrom: null,
       niche: null,
       category: null,
+      fresh: Boolean(input.fresh),
       status: 'queued',
       step: null,
       error: null,
@@ -237,7 +247,23 @@ export class InMemoryAnalysisStore implements AnalysisStore {
     return hit;
   }
 
-  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>) {
-    this.cache.set(domain, { ...value, expiresAt: Date.now() + CACHE_TTL_MS });
+  async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>, ttlMs: number = CACHE_TTL_MS) {
+    if (ttlMs <= 0) {
+      this.cache.delete(domain);
+      return;
+    }
+    this.cache.set(domain, { ...value, expiresAt: Date.now() + ttlMs });
+  }
+
+  async purgeStaleCache(keepScope?: string): Promise<number> {
+    let removed = 0;
+    const suffix = keepScope ? `#${keepScope}` : null;
+    for (const key of [...this.cache.keys()]) {
+      if (!suffix || !key.endsWith(suffix)) {
+        this.cache.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 }

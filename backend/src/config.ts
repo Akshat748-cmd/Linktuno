@@ -85,6 +85,11 @@ const EnvSchema = z.object({
   GLOBAL_DAILY_SPEND_LIMIT: z.coerce.number().min(0).default(0),
 
   CLEANUP_INTERVAL_MINUTES: z.coerce.number().min(1).default(60),
+  /**
+   * How long `domain_cache` reuses target discovery for the same domain (minutes).
+   * Unset = 0 in development (always fresh), 30 minutes in production, 1440 (24h) in tests.
+   */
+  DOMAIN_CACHE_MINUTES: z.coerce.number().int().min(0).max(10_080).optional(),
 
   // Sending
   /** Global kill switch: false rejects every new /send (already-queued mail is held, not lost). */

@@ -1,6 +1,6 @@
-import { categoryLabel, detectCategory, registrableDomain, sanitizeScraped, sameRegistrableDomain } from '@linktuno/core';
+import { categoryLabel, detectCategory, detectIndustries, registrableDomain, sanitizeScraped, sameRegistrableDomain } from '@linktuno/core';
 import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
-import { SiteProfiler, classifySites, detectSiteType, extractKeywords, heuristicKeywords, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
+import { SiteProfiler, classifySites, detectSiteType, extractKeywords, heuristicKeywords, isTrainingInstitute, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
 import type { AnalysisErrorCode } from '@linktuno/shared-types';
 import { mapLimit } from './concurrency';
 import { extractSiteSignals, looksJsOnly } from './extract';
@@ -45,6 +45,10 @@ export interface RunnerDeps {
   profileSites?: boolean;
   /** Authority filter; only used when providers.metrics is set. */
   quality?: { minRank: number; maxSpam: number; lookups: number };
+  /** Namespaces the domain_cache by discovery code hash + provider/market config so code or env updates auto-invalidate old rows. */
+  cacheScope?: string;
+  /** Cache TTL in ms (0 disables reading/writing domain_cache, e.g. in local dev). Undefined uses store default (24h). */
+  cacheTtlMs?: number;
   store: AnalysisStore;
   providers: Providers;
   fetcher: SafeFetcher;
@@ -57,6 +61,10 @@ export interface RunnerDeps {
 /** Runs one unit of background work. Used in-process (dev/test) and by the BullMQ worker, so behaviour is identical. */
 export class AnalysisPipeline {
   constructor(private readonly deps: RunnerDeps) {}
+
+  private cacheKey(domain: string): string {
+    return this.deps.cacheScope ? `${domain}#${this.deps.cacheScope}` : domain;
+  }
 
   private async findContact(domain: string) {
     await this.deps.spend?.add(COST.contactLookup);
@@ -99,14 +107,28 @@ export class AnalysisPipeline {
    * Reads each candidate's homepage to learn which industries it covers (and its real title). Small parallel batches,
    * robots.txt respected; a site that cannot be read keeps its other data and simply shows no industries.
    */
-  private async profile(candidates: Candidate[]): Promise<Candidate[]> {
-    if (!this.deps.profileSites) return candidates;
+  private fallbackIndustries(c: Candidate): string[] {
+    const kwText = (c.details?.rankingKeywords ?? []).map((k) => k.keyword).join(' ');
+    return detectIndustries(`${c.title} ${c.title} ${kwText}`, { max: 2, minHits: 2 }).map((h) => h.id);
+  }
+
+  private async profile(candidates: Candidate[], excludeTraining = false): Promise<Candidate[]> {
+    if (!this.deps.profileSites) {
+      return excludeTraining ? candidates.filter((c) => !isTrainingInstitute(c.domain, c.title)) : candidates;
+    }
     const profiler = new SiteProfiler({ fetcher: this.deps.fetcher });
-    return mapLimit(candidates, 8, async (c) => {
+    const out = await mapLimit(candidates, 8, async (c) => {
       const p = await profiler.profile(c.domain);
-      if (!p) return c;
-      return { ...c, title: p.title || c.title, details: { ...c.details, industries: p.industries } };
+      if (!p) {
+        if (excludeTraining && isTrainingInstitute(c.domain, c.title)) return null;
+        const inferred = this.fallbackIndustries(c);
+        return inferred.length > 0 ? { ...c, details: { ...c.details, industries: inferred } } : c;
+      }
+      if (excludeTraining && (p.isTraining || isTrainingInstitute(c.domain, p.title || c.title))) return null;
+      const industries = p.industries.length > 0 ? p.industries : this.fallbackIndustries({ ...c, title: p.title || c.title });
+      return { ...c, title: p.title || c.title, details: { ...c.details, industries } };
     });
+    return out.filter((c): c is Candidate => c !== null);
   }
 
   /**
@@ -114,7 +136,7 @@ export class AnalysisPipeline {
    * returns junk, built-in heuristics are used so an analysis never fails because of the model.
    * On a resumed analysis the page is not in memory, so it is fetched again (cheap, same safe fetcher).
    */
-  private async keywordsFor(url: string, known: SiteSummary | null, niche: string): Promise<string[]> {
+  private async keywordsFor(url: string, known: SiteSummary | null, niche: string, ownDomain?: string): Promise<string[]> {
     const { providers, fetcher, keywordCount = 15 } = this.deps;
     let site = known;
     if (!site) {
@@ -134,7 +156,7 @@ export class AnalysisPipeline {
         this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
       }
     }
-    const h = heuristicKeywords(site, keywordCount);
+    const h = heuristicKeywords(site, keywordCount, ownDomain);
     return h.length > 0 ? h : [niche.toLowerCase()];
   }
 
@@ -196,8 +218,9 @@ export class AnalysisPipeline {
       }
       await store.update(id, { status: 'running', step: 'fetching_site' });
 
-      // 24h cache per analysed domain.
-      const cached = analysis.category ? null : await store.getCache(analysis.analysedDomain);
+      // Domain cache (scoped by active discovery code fingerprint + provider/market config; disabled when cacheTtlMs === 0 or fresh === true).
+      const useCache = !analysis.category && !analysis.fresh && (this.deps.cacheTtlMs === undefined || this.deps.cacheTtlMs > 0);
+      const cached = useCache ? await store.getCache(this.cacheKey(analysis.analysedDomain)) : null;
       if (cached) {
         await sleep(stepDelayMs);
         const targets = analysis.userId
@@ -217,7 +240,14 @@ export class AnalysisPipeline {
             )
           : cached.targets;
         await store.setTargets(id, targets);
-        await store.update(id, { niche: cached.niche, category: cached.category, ownRank: cached.ownRank ?? null, status: 'done', step: 'finding_contacts' });
+        await store.update(id, {
+          niche: cached.niche,
+          category: cached.category,
+          ownRank: cached.ownRank ?? null,
+          ...(cached.keywords ? { keywords: cached.keywords } : {}),
+          status: 'done',
+          step: 'finding_contacts',
+        });
         return;
       }
 
@@ -264,7 +294,7 @@ export class AnalysisPipeline {
 
       // 3. competitors (own registrable domain excluded, duplicates removed)
       await store.update(id, { step: 'finding_competitors' });
-      const keywords = providers.serp.needsKeywords ? await this.keywordsFor(analysis.inputUrl, summary, niche) : undefined;
+      const keywords = providers.serp.needsKeywords ? await this.keywordsFor(analysis.inputUrl, summary, niche, analysis.analysedDomain) : undefined;
       const candidates = await providers.serp.findCompetitors({ niche, category, ownDomain: analysis.analysedDomain, limit: MAX_TARGETS, ...(keywords ? { keywords } : {}) });
       await this.deps.spend?.add(COST.serpQuery);
       const seen = new Set<string>();
@@ -285,7 +315,7 @@ export class AnalysisPipeline {
         ownRank = 24 + (h % 26);
       }
 
-      const profiled = await this.profile(await this.vet(unique, !analysis.userId));
+      const profiled = await this.profile(await this.vet(unique, !analysis.userId), category !== 'education');
       let llmTypes: Map<string, 'competitor' | 'blog' | 'listicle' | 'directory' | 'other'> | null = null;
       if (providers.llm && profiled.length > 0) {
         try {
@@ -326,8 +356,12 @@ export class AnalysisPipeline {
       await sleep(stepDelayMs);
 
       await store.setTargets(id, targets);
-      await store.putCache(analysis.analysedDomain, { niche, category, ownRank, targets });
-      await store.update(id, { ownRank, status: 'done' });
+      await store.putCache(
+        this.cacheKey(analysis.analysedDomain),
+        { niche, category, ownRank, ...(keywords ? { keywords } : {}), targets },
+        this.deps.cacheTtlMs,
+      );
+      await store.update(id, { ownRank, ...(keywords ? { keywords } : {}), status: 'done' });
     } catch (err) {
       const code: AnalysisErrorCode = err instanceof PipelineError ? err.code : 'INTERNAL';
       if (!(err instanceof PipelineError)) {
