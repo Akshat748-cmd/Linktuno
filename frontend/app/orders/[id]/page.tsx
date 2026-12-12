@@ -66,7 +66,18 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
 
       {order.status === 'quoted' && order.total !== null && (
         <section className="card glass">
-          <h2>{order.kind === 'exchange' ? 'They agreed to the exchange' : 'Quote ready'}</h2>
+          <h2>
+            {order.kind === 'exchange'
+              ? 'They agreed to the exchange'
+              : order.kind === 'free'
+                ? 'They accepted your editorial topic'
+                : 'Quote ready'}
+          </h2>
+          {order.kind === 'free' && order.acceptedTopic && (
+            <p className="sub" style={{ marginTop: 8 }}>
+              Approved headline: <strong>{order.acceptedTopic}</strong>
+            </p>
+          )}
           {order.kind === 'paid' && (
             <dl className="kv">
               <dt>Site owner&apos;s price</dt><dd>{money(order.publisherPrice, order.currency)}</dd>
@@ -78,9 +89,15 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
             <p className="hint error">This is above the budget you set ({money(order.budget, order.currency)}).</p>
           )}
           {short && <p className="hint error">Your wallet has {money(wallet.available, order.currency)}. <Link href="/orders">Add funds</Link> first.</p>}
-          <p className="sub" style={{ marginTop: 12 }}>The money is only held, not paid. It goes to the site owner after we confirm your link is live on their page.</p>
+          <p className="sub" style={{ marginTop: 12 }}>
+            {order.kind === 'paid'
+              ? 'The money is only held, not paid. It goes to the site owner after we confirm your link is live on their page.'
+              : 'Confirm to move ahead with publication and live-link verification.'}
+          </p>
           <div className="row" style={{ justifyContent: 'flex-start' }}>
-            <button className="btn btn-primary btn-lg" disabled={busy || Boolean(short)} onClick={() => setConfirm('approve')}>Approve and hold {money(order.total, order.currency)}</button>
+            <button className="btn btn-primary btn-lg" disabled={busy || Boolean(short)} onClick={() => setConfirm('approve')}>
+              {order.kind === 'paid' ? `Approve and hold ${money(order.total, order.currency)}` : 'Confirm collaboration'}
+            </button>
             <button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Decline</button>
           </div>
         </section>
@@ -89,12 +106,16 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
       <section className="card glass">
         <h2>Details</h2>
         <dl className="kv">
-          <dt>Type</dt><dd>{order.kind === 'exchange' ? 'Link exchange' : 'Paid placement'}</dd>
+          <dt>Type</dt>
+          <dd>{order.kind === 'exchange' ? 'Link exchange' : order.kind === 'free' ? 'Free editorial guest post' : 'Paid placement'}</dd>
           <dt>Your page</dt><dd>{order.targetUrl ?? '–'}</dd>
+          {order.acceptedTopic && (<><dt>Approved topic</dt><dd>{order.acceptedTopic}</dd></>)}
           {order.liveUrl && (<><dt>Published at</dt><dd><a href={order.liveUrl} target="_blank" rel="noopener noreferrer">{order.liveUrl}</a></dd></>)}
           {order.kind === 'paid' && order.total !== null && (<><dt>Total</dt><dd>{money(order.total, order.currency)}</dd></>)}
         </dl>
         {order.exchangeUrls.length > 0 && (<><p className="sub" style={{ margin: '12px 0 4px' }}>Pages you offer:</p><ul>{order.exchangeUrls.map((u) => <li key={u}>{u}</li>)}</ul></>)}
+        {order.pitchTopics.length > 0 && (<><p className="sub" style={{ margin: '12px 0 4px' }}>Pitched topics:</p><ol>{order.pitchTopics.map((t, idx) => <li key={idx}>{t}</li>)}</ol></>)}
+        {order.sampleUrls.length > 0 && (<><p className="sub" style={{ margin: '12px 0 4px' }}>Writing samples:</p><ul>{order.sampleUrls.map((u) => <li key={u}>{u}</li>)}</ul></>)}
         {order.status !== 'quoted' && CANCELLABLE.includes(order.status) && (
           <div className="row" style={{ justifyContent: 'flex-start', marginTop: 14 }}><button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Cancel this request</button></div>
         )}

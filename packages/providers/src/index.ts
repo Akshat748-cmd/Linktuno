@@ -24,7 +24,7 @@ export { SiteProfiler, type SiteProfile } from './site-profile';
 export { extractEmails, rankEmails } from './emails';
 export { OpenSeoClient, OpenSeoError, OPENSEO_DEFAULT_URL } from './openseo';
 export { OpenSeoSerpProvider, parseCompetitor } from './serp-openseo';
-export { rankCandidates, isPlatform, normalizeDomain } from './discovery';
+export { rankCandidates, isPlatform, normalizeDomain, detectSiteType } from './discovery';
 
 export interface ProviderEnv extends LlmEnv {
   PROVIDER_MODE: 'mock' | 'live';

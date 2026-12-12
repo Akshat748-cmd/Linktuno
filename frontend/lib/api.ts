@@ -133,10 +133,12 @@ export type OrderStatus =
   | 'matched' | 'contacted' | 'quoted' | 'approved' | 'held' | 'published' | 'verified' | 'released'
   | 'declined' | 'expired' | 'cancelled' | 'failed_verification' | 'refunded';
 
+export type OrderKind = 'paid' | 'exchange' | 'free';
+
 export interface OrderView {
   id: string;
   domain: string;
-  kind: 'paid' | 'exchange';
+  kind: OrderKind;
   status: OrderStatus;
   currency: 'INR' | 'USD';
   /** Minor units (paise / cents). */
@@ -145,6 +147,9 @@ export interface OrderView {
   total: number | null;
   budget: number | null;
   exchangeUrls: string[];
+  pitchTopics: string[];
+  sampleUrls: string[];
+  acceptedTopic: string | null;
   liveUrl: string | null;
   targetUrl: string | null;
 }
@@ -152,20 +157,45 @@ export interface OrderEventView { from: OrderStatus | null; to: OrderStatus; act
 export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean }
 export interface OrderMessageView { direction: 'in' | 'out'; from?: string | null; subject: string; body: string; at: string }
 
+export interface PublisherReplyCardView {
+  orderId: string;
+  domain: string;
+  customerDomain: string;
+  kind: OrderKind;
+  status: OrderStatus;
+  currency: 'INR' | 'USD';
+  targetUrl: string | null;
+  exchangeUrls: string[];
+  pitchTopics: string[];
+  sampleUrls: string[];
+  acceptedTopic: string | null;
+  publisherPrice: number | null;
+}
+
+export const getTopicIdeas = (analysisId: string) =>
+  request<{ topics: string[] }>(`/api/analyses/${analysisId}/topic-ideas`, json({}));
+
 export const getWallet = () => request<WalletView>('/api/wallet');
 export const topUpWallet = (amount: number) => request<{ available: number }>('/api/wallet/top-up', json({ amount }));
 export const placeOrders = (body: {
   analysisId: string;
   targetIds: string[];
-  kind: 'paid' | 'exchange';
+  kind: OrderKind;
   targetUrl: string;
   budgets: Record<string, number>;
   exchangeUrls: string[];
+  pitchTopics?: string[];
+  sampleUrls?: string[];
 }) => request<{ orders: OrderView[] }>('/api/orders', json(body));
 export const listOrders = () => request<{ orders: OrderView[] }>('/api/orders');
 export const getOrder = (id: string) => request<{ order: OrderView; events: OrderEventView[] }>(`/api/orders/${id}`);
 export const approveOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/approve`, json({}));
 export const cancelOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/cancel`, json({}));
+
+export const getPublisherReplyCard = (orderId: string, sig: string) =>
+  request<PublisherReplyCardView>(`/api/outreach/reply/${encodeURIComponent(orderId)}/${encodeURIComponent(sig)}`);
+export const submitPublisherReplyCard = (orderId: string, sig: string, body: unknown) =>
+  request<{ ok: true; order: OrderView }>(`/api/outreach/reply/${encodeURIComponent(orderId)}/${encodeURIComponent(sig)}`, json(body));
 
 export const opListOrders = (status?: OrderStatus) => request<{ orders: OrderView[] }>(`/api/operator/orders${status ? `?status=${status}` : ''}`);
 export const opMessages = (id: string) => request<{ messages: OrderMessageView[] }>(`/api/operator/orders/${id}/messages`);

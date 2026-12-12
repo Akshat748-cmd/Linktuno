@@ -1,3 +1,4 @@
+import { detectSiteType, type Providers } from '@linktuno/providers';
 import { userAvailable, userHeld, topUp, type LedgerCurrency, type OrderStatus } from '@linktuno/core';
 import type { ApiErrorBody } from '@linktuno/shared-types';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -5,6 +6,7 @@ import { z } from 'zod';
 import type { AccountStore } from '../account-store';
 import type { Auth } from '../auth/create-auth';
 import type { Config } from '../config';
+import { COST, type SpendTracker } from '../infra/spend';
 import { OrderError, OrderService, type LinkChecker, type Order } from '../orders/order-service';
 import { PgLedgerRepo } from '../stores/pg-ledger-repo';
 import type { AnalysisStore } from '../store';
@@ -18,6 +20,8 @@ export interface MarketplaceRouteDeps {
   orders: OrderService;
   ledger: PgLedgerRepo;
   linkChecker: LinkChecker;
+  providers?: Providers;
+  spend?: SpendTracker;
   /** Called when a customer places an order, so the outreach email can be queued (Step 3). */
   onOrderPlaced?: (order: Order) => void | Promise<void>;
 }
@@ -25,20 +29,42 @@ export interface MarketplaceRouteDeps {
 const err = (code: string, message: string): ApiErrorBody => ({ error: { code, message } });
 const STATUS: Record<OrderError['code'], number> = { NOT_FOUND: 404, FORBIDDEN: 403, BAD_TRANSITION: 409, NO_QUOTE: 409, INSUFFICIENT_FUNDS: 402, BAD_INPUT: 400 };
 
+export const MAX_EXCHANGE_RANK_GAP = 25;
+
 const Money = z.number().int().min(0).max(100_000_000_00);
 const PlaceOrders = z.object({
   analysisId: z.string().uuid(),
   targetIds: z.array(z.string().uuid()).min(1).max(20),
-  kind: z.enum(['paid', 'exchange']).default('paid'),
+  kind: z.enum(['paid', 'exchange', 'free']).default('paid'),
   targetUrl: z.string().url().max(2000),
   /** targetId -> most the customer will pay, minor units. */
   budgets: z.record(z.string().uuid(), Money).default({}),
   /** Pages of the customer's own verified domains offered in an exchange. */
   exchangeUrls: z.array(z.string().url().max(2000)).max(3).default([]),
+  /** Proposed editorial article headlines when `kind = 'free'`. */
+  pitchTopics: z.array(z.string().trim().min(6).max(160)).max(5).default([]),
+  /** Optional writing samples on the customer's verified domains when `kind = 'free'`. */
+  sampleUrls: z.array(z.string().url().max(2000)).max(3).default([]),
 });
 
 export function toOrderView(o: Order) {
-  return { id: o.id, domain: o.domain, kind: o.kind, budget: o.budget, exchangeUrls: o.exchangeUrls, status: o.status, currency: o.currency, publisherPrice: o.publisherPrice, fee: o.fee, total: o.total, liveUrl: o.liveUrl, targetUrl: o.targetUrl };
+  return {
+    id: o.id,
+    domain: o.domain,
+    kind: o.kind,
+    budget: o.budget,
+    exchangeUrls: o.exchangeUrls,
+    pitchTopics: o.pitchTopics,
+    sampleUrls: o.sampleUrls,
+    acceptedTopic: o.acceptedTopic,
+    status: o.status,
+    currency: o.currency,
+    publisherPrice: o.publisherPrice,
+    fee: o.fee,
+    total: o.total,
+    liveUrl: o.liveUrl,
+    targetUrl: o.targetUrl,
+  };
 }
 
 export function registerMarketplaceRoutes(app: FastifyInstance, deps: MarketplaceRouteDeps): void {
@@ -88,7 +114,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (!u) return;
     const body = PlaceOrders.safeParse(req.body);
     if (!body.success) return reply.code(400).send(err('BAD_INPUT', 'Choose at least one site and give the page you want linked.'));
-    const analysis = await store.get(body.data.analysisId);
+    const analysis = await store.get(body.data.analysisId, { decryptContacts: false });
     if (!analysis || analysis.userId !== u.id) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     const byId = new Map(analysis.targets.map((t) => [t.id, t]));
     const chosen = [...new Set(body.data.targetIds)].map((id) => byId.get(id));
@@ -100,12 +126,60 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
       return verified.some((d) => host === d || host.endsWith(`.${d}`));
     };
     if (!/^https?:$/.test(new URL(body.data.targetUrl).protocol) || !onVerified(body.data.targetUrl)) return reply.code(400).send(err('BAD_INPUT', 'The page to link must be on one of your verified domains.'));
-    if (body.data.kind === 'exchange' && (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x)))) {
-      return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 pages from your verified domains.'));
+    if (body.data.kind === 'exchange') {
+      if (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x))) {
+        return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 pages from your verified domains.'));
+      }
+      let ownRank = analysis.ownRank ?? null;
+      if (ownRank === null && deps.providers?.metrics) {
+        try {
+          const ownRes = await deps.providers.metrics.getMetrics(analysis.analysedDomain);
+          if (!ownRes.fromCache) await deps.spend?.add(COST.metricsLookup);
+          ownRank = ownRes.metrics?.rank ?? null;
+          if (ownRank !== null) await store.update(analysis.id, { ownRank });
+        } catch {
+          ownRank = null;
+        }
+      }
+      for (const rawTarget of chosen) {
+        const t = rawTarget as NonNullable<typeof rawTarget>;
+        const siteType = t.details?.siteType ?? detectSiteType(t.domain, t.title);
+        if (siteType === 'competitor') {
+          return reply.code(400).send(err('BAD_INPUT', `Direct competitors (${t.domain}) cannot be selected for a link exchange.`));
+        }
+        const tRank = typeof t.metrics['rank'] === 'number' ? t.metrics['rank'] : null;
+        if (tRank !== null && typeof ownRank === 'number' && tRank - ownRank > MAX_EXCHANGE_RANK_GAP) {
+          return reply.code(400).send(
+            err(
+              'BAD_INPUT',
+              `Authority gap is too wide for a peer link exchange with ${t.domain} (Rank ${Math.round(tRank)} vs your Rank ${Math.round(ownRank)}). Request a paid placement or editorial pitch instead.`,
+            ),
+          );
+        }
+      }
+    }
+    if (body.data.kind === 'free') {
+      if (body.data.pitchTopics.length === 0) {
+        return reply.code(400).send(err('BAD_INPUT', 'Add at least one editorial topic idea for a free guest-post pitch.'));
+      }
+      if (!body.data.sampleUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x))) {
+        return reply.code(400).send(err('BAD_INPUT', 'Writing sample URLs must be on one of your verified domains.'));
+      }
     }
     const placed: Order[] = [];
     for (const t of chosen) {
-      const o = await orders.create({ userId: u.id, domain: (t as NonNullable<typeof t>).domain, kind: body.data.kind, analysisId: analysis.id, targetUrl: body.data.targetUrl, exchangeUrls: body.data.kind === 'exchange' ? body.data.exchangeUrls : [], ...(body.data.budgets[(t as NonNullable<typeof t>).id] !== undefined ? { budget: body.data.budgets[(t as NonNullable<typeof t>).id] as number } : {}) });
+      const target = t as NonNullable<typeof t>;
+      const o = await orders.create({
+        userId: u.id,
+        domain: target.domain,
+        kind: body.data.kind,
+        analysisId: analysis.id,
+        targetUrl: body.data.targetUrl,
+        exchangeUrls: body.data.kind === 'exchange' ? body.data.exchangeUrls : [],
+        pitchTopics: body.data.kind === 'free' ? body.data.pitchTopics : [],
+        sampleUrls: body.data.kind === 'free' ? body.data.sampleUrls : [],
+        ...(body.data.kind === 'paid' && body.data.budgets[target.id] !== undefined ? { budget: body.data.budgets[target.id] as number } : {}),
+      });
       placed.push(o);
       await deps.onOrderPlaced?.(o);
     }

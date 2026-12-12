@@ -18,6 +18,7 @@ import type { CampaignStore, NewCampaignTarget, StoredCampaign } from '../campai
 import { renderForTarget } from '../campaigns/render';
 import type { Config } from '../config';
 import type { AnalysisStore } from '../store';
+import { hasTargetContact } from '../views';
 import { checkSendGates } from '../campaigns/gates';
 import { resolveSessionUser } from './auth';
 
@@ -75,8 +76,8 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: CampaignRoute
     if (!parsed.success) return reply.code(400).send(err('BAD_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid request.'));
     const body = parsed.data;
 
-    // 2. analysis owned
-    const analysis = await store.get(body.analysisId);
+    // 2. analysis owned (ADR-006: never decrypt contact_email_enc in API process)
+    const analysis = await store.get(body.analysisId, { decryptContacts: false });
     if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     if (analysis.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
 
@@ -88,7 +89,7 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: CampaignRoute
     if (selected.some((s) => !s.target)) {
       return reply.code(403).send(err('FORBIDDEN_TARGET', 'One or more selected sites do not belong to this analysis.'));
     }
-    const noContact = selected.filter((s) => !s.target?.contactEmail).map((s) => s.target?.domain ?? '');
+    const noContact = selected.filter((s) => !s.target || !hasTargetContact(s.target)).map((s) => s.target?.domain ?? '');
     if (noContact.length > 0) {
       return reply.code(422).send(err('NO_CONTACT', `No contact email for: ${noContact.join(', ')}.`, { domains: noContact }));
     }
@@ -152,7 +153,8 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: CampaignRoute
     const seen = new Set<string>();
     let duplicates = 0;
     const rows: NewCampaignTarget[] = selected.map(({ target }, i) => {
-      const { hash, kid } = hashEmail(target?.contactEmail as string, config.HASH_SECRET);
+      const preHashed = target?.contactEmailHash ? { hash: target.contactEmailHash, kid: target.hashKid ?? 1 } : null;
+      const { hash, kid } = preHashed ?? hashEmail(target?.contactEmail as string, config.HASH_SECRET);
       const dup = seen.has(hash);
       seen.add(hash);
       if (dup) duplicates += 1;

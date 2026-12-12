@@ -77,7 +77,18 @@ export interface CreateAnalysisResponse {
   claimToken: string;
 }
 
-/** Contact emails are NEVER part of any view. Only availability + source. */
+export type SiteTypeValue = 'competitor' | 'blog' | 'listicle' | 'directory' | 'other';
+
+export interface PublisherCatalogHint {
+  acceptsPaid: boolean;
+  paidPriceMinor: number | null;
+  currency: 'INR' | 'USD';
+  acceptsExchange: boolean;
+  acceptsFree: boolean;
+  turnaroundDays: number | null;
+}
+
+/** Plaintext contact emails are NEVER part of any view. Only availability, masked hint + source. */
 export interface TargetView {
   id: string;
   domain: string;
@@ -85,15 +96,20 @@ export interface TargetView {
   nicheLabel: string;
   category: string;
   categoryLabel: string;
+  siteType: SiteTypeValue;
   metrics: Record<string, number | string>;
   /** Search phrases this site ranks for (best first) and the industries it says it works in. */
   rankingKeywords: { keyword: string; position: number; yourPosition: number | null }[];
   industries: { id: string; label: string }[];
   acceptsGuestPosts: boolean | null;
   contactAvailable: boolean;
+  /** Masked mailbox preview (e.g. `ed***@site.com`) so users trust the contact without exposing raw emails. */
+  contactMask: string | null;
   /** pending = lookup still running (only for an owner's list right after claim). */
   contactStatus: 'pending' | 'found' | 'none' | 'error';
   contactSource: string | null;
+  /** Present when this publisher has already replied once and opted into the Linktuno catalog. */
+  catalog?: PublisherCatalogHint | null;
 }
 
 export const TARGETS_PAGE_SIZE = 20;
@@ -121,6 +137,8 @@ export interface AnalysisView {
   niche: string | null;
   category: string | null;
   categoryLabel: string | null;
+  /** Authority / rank of the user's own analysed domain (used for link-exchange peer matching). */
+  ownRank: number | null;
   needsCategory: boolean;
   error: { code: AnalysisErrorCode; message: string } | null;
   competitors: TargetView[];

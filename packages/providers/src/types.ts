@@ -10,6 +10,10 @@ export interface TargetDetails {
   rankingKeywords?: RankingKeyword[];
   /** Industry ids (see core INDUSTRIES) read from the site's own homepage. */
   industries?: string[];
+  /** Site role for outreach routing: blog, listicle, directory, competitor, or other. */
+  siteType?: 'competitor' | 'blog' | 'listicle' | 'directory' | 'other';
+  /** Pre-masked contact preview (e.g. `ed***@domain.com`) so API reads never need to decrypt `contact_email_enc`. */
+  contactMask?: string | null;
 }
 
 export interface Candidate {

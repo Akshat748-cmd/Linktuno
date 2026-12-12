@@ -153,7 +153,7 @@ export async function setup(kind: BackendKind, opts: SetupOptions = {}): Promise
     if (!url) throw new Error('Postgres not available');
     handle = createDb(url, { max: 5 });
     await handle.pool.query(
-      'truncate table users, analyses, domain_cache, rate_limits, verifications, outbox, email_events, suppression_list cascade',
+      'truncate table users, analyses, domain_cache, rate_limits, verifications, outbox, email_events, suppression_list, publisher_catalog, ledger_transactions, ledger_balances cascade',
     );
     accounts = new PgAccountStore(handle.db);
     campaigns = new PgCampaignStore(handle.db);

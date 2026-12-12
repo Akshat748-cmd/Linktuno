@@ -76,7 +76,17 @@ export default function OrdersPage() {
               <Link key={o.id} href={`/orders/${o.id}`} className="o-row">
                 <div className="o-main">
                   <div className="d">{o.domain}</div>
-                  <div className="s">{o.kind === 'exchange' ? 'Link exchange' : o.total !== null ? `Total ${money(o.total, o.currency)}` : 'Waiting for a quote'}</div>
+                  <div className="s">
+                    {o.kind === 'exchange'
+                      ? 'Link exchange'
+                      : o.kind === 'free'
+                        ? o.acceptedTopic
+                          ? `Free editorial · "${o.acceptedTopic}"`
+                          : 'Free editorial pitch'
+                        : o.total !== null
+                          ? `Total ${money(o.total, o.currency)}`
+                          : 'Waiting for a quote'}
+                  </div>
                 </div>
                 <span className={`chip ${st.tone} status-chip`}>{st.text}</span>
               </Link>

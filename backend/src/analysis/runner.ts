@@ -1,12 +1,15 @@
 import { categoryLabel, detectCategory, registrableDomain, sanitizeScraped, sameRegistrableDomain } from '@linktuno/core';
 import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
-import { SiteProfiler, extractKeywords, heuristicKeywords, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
+import { SiteProfiler, classifySites, detectSiteType, extractKeywords, heuristicKeywords, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
 import type { AnalysisErrorCode } from '@linktuno/shared-types';
+import { mapLimit } from './concurrency';
 import { extractSiteSignals, looksJsOnly } from './extract';
 import { COST, type SpendTracker } from '../infra/spend';
 import type { AnalysisStore, StoredTarget } from '../store';
 
 export const MAX_TARGETS = 40;
+/** Contact lookups run this many at a time: each reads several pages, so one after another takes minutes. */
+const CONTACT_CONCURRENCY = 8;
 const ANON_CONTACT_LOOKUPS = 3;
 
 export interface AnalysisRunner {
@@ -64,11 +67,13 @@ export class AnalysisPipeline {
    * With a metrics provider: only the first `lookups` candidates (already ordered by "keywords above you") are checked,
    * in small parallel batches; each paid lookup is counted in the spend tracker, cache hits are free. A site whose
    * metrics cannot be fetched is dropped (we do not show unverified quality). Without one, candidates pass unchanged.
+   * Anonymous runs cap paid metrics lookups to 10 so unauthenticated traffic cannot drain monthly vendor rows.
    */
-  private async vet(candidates: Candidate[]): Promise<Candidate[]> {
+  private async vet(candidates: Candidate[], isAnonymous = false): Promise<Candidate[]> {
     const { providers, quality, spend } = this.deps;
     if (!providers.metrics || !quality) return candidates;
-    const pool = candidates.slice(0, quality.lookups);
+    const cap = isAnonymous ? Math.min(quality.lookups, 10) : quality.lookups;
+    const pool = candidates.slice(0, cap);
     const out: Candidate[] = [];
     for (let i = 0; i < pool.length; i += 4) {
       const batch = await Promise.all(
@@ -97,19 +102,11 @@ export class AnalysisPipeline {
   private async profile(candidates: Candidate[]): Promise<Candidate[]> {
     if (!this.deps.profileSites) return candidates;
     const profiler = new SiteProfiler({ fetcher: this.deps.fetcher });
-    const out: Candidate[] = [];
-    for (let i = 0; i < candidates.length; i += 6) {
-      out.push(
-        ...(await Promise.all(
-          candidates.slice(i, i + 6).map(async (c) => {
-            const p = await profiler.profile(c.domain);
-            if (!p) return c;
-            return { ...c, title: p.title || c.title, details: { ...c.details, industries: p.industries } };
-          }),
-        )),
-      );
-    }
-    return out;
+    return mapLimit(candidates, 8, async (c) => {
+      const p = await profiler.profile(c.domain);
+      if (!p) return c;
+      return { ...c, title: p.title || c.title, details: { ...c.details, industries: p.industries } };
+    });
   }
 
   /**
@@ -131,6 +128,7 @@ export class AnalysisPipeline {
     if (!site) return [niche.toLowerCase()];
     if (providers.llm) {
       try {
+        await this.deps.spend?.add(COST.llmCall);
         return (await extractKeywords(providers.llm, site, { max: keywordCount })).keywords;
       } catch (err) {
         this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
@@ -150,8 +148,10 @@ export class AnalysisPipeline {
     if (!analysis || !analysis.userId) return; // only claimed analyses are enriched
     const pending = analysis.targets.filter((t) => t.contactStatus === 'pending');
     let failures = 0;
-    await Promise.all(
-      pending.map(async (t) => {
+    await mapLimit(
+      pending,
+      CONTACT_CONCURRENCY,
+      async (t) => {
         try {
           const lookup = await this.findContact(t.domain);
           await store.updateTargetContact(id, t.id, {
@@ -163,7 +163,7 @@ export class AnalysisPipeline {
           failures += 1;
           this.deps.log.error({ err, analysisId: id, domain: t.domain }, 'contact lookup failed');
         }
-      }),
+      },
     );
     if (failures > 0) throw new Error(`${failures} contact lookup(s) failed`);
   }
@@ -201,8 +201,10 @@ export class AnalysisPipeline {
       if (cached) {
         await sleep(stepDelayMs);
         const targets = analysis.userId
-          ? await Promise.all(
-              cached.targets.map(async (t) => {
+          ? await mapLimit(
+              cached.targets,
+              CONTACT_CONCURRENCY,
+              async (t) => {
                 if (t.contactStatus !== 'pending') return t;
                 const lookup = await this.findContact(t.domain);
                 return {
@@ -211,11 +213,11 @@ export class AnalysisPipeline {
                   contactSource: lookup?.source ?? null,
                   contactStatus: (lookup ? 'found' : 'none') as StoredTarget['contactStatus'],
                 };
-              }),
+              },
             )
           : cached.targets;
         await store.setTargets(id, targets);
-        await store.update(id, { niche: cached.niche, category: cached.category, status: 'done', step: 'finding_contacts' });
+        await store.update(id, { niche: cached.niche, category: cached.category, ownRank: cached.ownRank ?? null, status: 'done', step: 'finding_contacts' });
         return;
       }
 
@@ -275,15 +277,40 @@ export class AnalysisPipeline {
       await sleep(stepDelayMs);
 
       // 3b. authority: look up rank / spam score for the best candidates, drop weak or spammy sites.
-      const vetted = await this.profile(await this.vet(unique));
+      // Own-site rank is resolved lazily only when a user requests a peer link exchange (saving 1 paid vendor lookup per analysis).
+      let ownRank: number | null = null;
+      if (!providers.metrics && providers.isMock) {
+        let h = 0;
+        for (const ch of analysis.analysedDomain) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        ownRank = 24 + (h % 26);
+      }
+
+      const profiled = await this.profile(await this.vet(unique, !analysis.userId));
+      let llmTypes: Map<string, 'competitor' | 'blog' | 'listicle' | 'directory' | 'other'> | null = null;
+      if (providers.llm && profiled.length > 0) {
+        try {
+          await this.deps.spend?.add(Math.ceil(profiled.length / 30) * COST.llmCall);
+          llmTypes = await classifySites(
+            providers.llm,
+            { domain: analysis.analysedDomain, niche },
+            profiled.map((c) => ({ domain: c.domain, title: c.title, description: c.nicheLabel })),
+          );
+        } catch (err) {
+          this.deps.log.error({ err }, 'site classification failed; using rule-based labels');
+        }
+      }
+      const vetted = profiled.map((c) => {
+        const llmType = llmTypes?.get(c.domain.toLowerCase());
+        const siteType = llmType && llmType !== 'other' ? llmType : detectSiteType(c.domain, c.title);
+        return { ...c, details: { ...c.details, siteType } };
+      });
 
       // 4. contacts: only for the 3 shown to anonymous users; authenticated owners get all contacts immediately.
       await store.update(id, { step: 'finding_contacts' });
       const contactLimit = analysis.userId ? vetted.length : ANON_CONTACT_LOOKUPS;
-      const targets: Omit<StoredTarget, 'id' | 'analysisId'>[] = [];
-      for (const [i, c] of vetted.entries()) {
+      const targets: Omit<StoredTarget, 'id' | 'analysisId'>[] = await mapLimit(vetted, CONTACT_CONCURRENCY, async (c, i) => {
         const lookup = i < contactLimit ? await this.findContact(c.domain) : undefined;
-        targets.push({
+        return {
           domain: sanitizeScraped(c.domain),
           title: sanitizeScraped(c.title),
           nicheLabel: sanitizeScraped(c.nicheLabel, 80),
@@ -293,14 +320,14 @@ export class AnalysisPipeline {
           acceptsGuestPosts: c.acceptsGuestPosts,
           contactEmail: lookup?.email ?? null,
           contactSource: lookup?.source ?? null,
-          contactStatus: i < contactLimit ? (lookup ? 'found' : 'none') : 'pending',
-        });
-      }
+          contactStatus: (i < contactLimit ? (lookup ? 'found' : 'none') : 'pending') as StoredTarget['contactStatus'],
+        };
+      });
       await sleep(stepDelayMs);
 
       await store.setTargets(id, targets);
-      await store.putCache(analysis.analysedDomain, { niche, category, targets });
-      await store.update(id, { status: 'done' });
+      await store.putCache(analysis.analysedDomain, { niche, category, ownRank, targets });
+      await store.update(id, { ownRank, status: 'done' });
     } catch (err) {
       const code: AnalysisErrorCode = err instanceof PipelineError ? err.code : 'INTERNAL';
       if (!(err instanceof PipelineError)) {

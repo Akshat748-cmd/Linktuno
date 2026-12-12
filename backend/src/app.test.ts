@@ -28,7 +28,10 @@ describe.each(KINDS)('analysis flow [%s]', (kind) => {
     expect(view.competitors.length).toBeLessThanOrEqual(3);
     expect(view.totalFound).toBeGreaterThan(3);
     expect(view.unlocked).toBe(false);
-    expect(JSON.stringify(view)).not.toMatch(/@/);
+    // Plaintext emails never appear; available contacts expose only a masked preview (e.g. `ed***@domain.example`).
+    expect(JSON.stringify(view)).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+/i);
+    expect(view.competitors.filter((c) => c.contactAvailable).every((c) => /^ed\*\*\*@.+\.example$/.test(c.contactMask ?? ''))).toBe(true);
+    expect(view.competitors.every((c) => typeof c.siteType === 'string')).toBe(true);
     expect(view.competitors.some((c) => c.domain === 'mysite.com')).toBe(false);
     expect(view.demoData).toBe(true);
   });
@@ -139,7 +142,7 @@ describe.each(KINDS)('claim and tenant isolation [%s]', (kind) => {
     expect(view.unlocked).toBe(true);
     expect(view.competitors.length).toBe(view.totalFound);
     expect(view.totalFound).toBeGreaterThan(3);
-    expect(JSON.stringify(view)).not.toMatch(/@/);
+    expect(JSON.stringify(view)).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+/i);
   });
 
   it('after claim, hidden targets get their contacts looked up', async () => {

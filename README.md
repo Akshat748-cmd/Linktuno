@@ -32,15 +32,14 @@ npm run lint && npm test && npm run build
 
 | Area | State |
 |---|---|
-| Screens 1–3 (URL input, analysing, results preview) | Working end to end against the mock providers |
+| Screens 1–3 (URL input, analysing, results preview with masked contact hints & site types) | Working end to end |
 | Category fallback, 24 h cache, redirect handling, JS-only / bot-blocked / unreachable errors | Working, tested |
 | safeFetch (DNS pinning, per-hop re-validation, size/time caps, bomb protection) | Working, tested |
-| Core rules (URL normaliser, pricing, template + footer, quota, email HMAC) | Working, tested |
-| DB schema + migration | Written and generated; **not yet connected** (backend uses an in-memory store) |
-| Email/password auth + claim flow | Phase 2 done: Postgres + Redis, better-auth (verification, reset, Google when configured), atomic claim, encrypted contacts. Run `docker compose up -d`, copy `.env.example` to `.env` |
-| Profile, domains | Next phase |
-| Screens 5–7, campaigns, sending, webhooks, unsubscribe | Next phases (see docs/11-ROADMAP.md) |
-| Worker (BullMQ), outbox relay, Redis rate limits | Next phase (analysis currently runs in-process) |
-| Live SERP / contact / email providers | Not implemented; `PROVIDER_MODE=live` refuses to start |
+| Core rules (URL normaliser, pricing, template + footer, quota, email HMAC, double-entry ledger) | Working, tested |
+| DB schema + migrations (Postgres + Drizzle) | Connected (`PgAnalysisStore`, `PgAccountStore`, `PgCampaignStore`, `PgLedgerRepo`, `PgMetricsCache`, `PublisherCatalogRepo`); API reads never decrypt `contact_email_enc` (ADR-006) |
+| Email/password auth + claim flow + profile + domain verification | Working (`better-auth`, email verification, reset, optional Google OAuth, atomic claim, SSRF-safe domain verification) |
+| 3-mode Marketplace & Outreach (`Paid placement`, `Peer link exchange` with rank/competitor gate, `Free editorial pitch` with topic ideas) | Working end to end (`/analyse/[id]/targets` → `/review` grouped by industry → `/orders`, wallet escrow hold, `safeFetch` live-link verification, 1-click Publisher Reply Card `/p/[orderId]/[sig]` + `publisher_catalog` auto-quoting) |
+| Worker (BullMQ), outbox relay, Redis rate limits & spend tracker | Working (`analysis`, `contacts`, `maintenance`, `send` queues + inline mode for free single-service deploys) |
+| Live SERP / metrics / contact / LLM adapters | `OpenSeoSerpProvider`, `OpenSeoMetricsProvider` (30d shared cache), `SiteContactProvider` (ReDoS-safe `robots.txt` + MX check), and `LlmProvider` (`claude-haiku-5-5` / `gemini-2.5-flash`) wired; production cold-outreach ESP selection remains gated by ADR-003 |
 
 Mock results use the reserved `.example` TLD and are labelled "Demo data" in the UI.

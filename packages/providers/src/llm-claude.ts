@@ -8,12 +8,12 @@ export interface ClaudeClientLike {
 
 export interface ClaudeOptions {
   apiKey?: string;
-  /** Defaults to claude-opus-5-5. For a cheaper route set LLM_MODEL=claude-haiku-5-5 (or claude-sonnet-5-5). */
+  /** Defaults to claude-haiku-5-5 for cost control. Set LLM_MODEL=claude-sonnet-5-5 or claude-opus-5-5 to override. */
   model?: string;
   client?: ClaudeClientLike;
 }
 
-export const CLAUDE_DEFAULT_MODEL = 'claude-opus-5-5';
+export const CLAUDE_DEFAULT_MODEL = 'claude-haiku-5-5';
 
 /**
  * Claude through the official SDK. Small extraction/classification jobs, so effort is `low`.

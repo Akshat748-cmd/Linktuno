@@ -4,12 +4,39 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Auth } from '../auth/create-auth';
 import type { Config } from '../config';
-import { unsubscribeSigValid, type OutreachService } from '../orders/outreach';
+import { OrderError } from '../orders/order-service';
+import { replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
+import { toOrderView } from './marketplace';
 import { resolveSessionUser } from './auth';
 
 const err = (code: string, message: string): ApiErrorBody => ({ error: { code, message } });
 const TOLERANCE_SEC = 300;
 const Reply = z.object({ id: z.string().min(1).max(200), to: z.string().min(3).max(500), from: z.string().min(3).max(500), subject: z.string().max(500).default(''), text: z.string().max(100_000).default('') });
+
+const PublisherReplyBody = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('quote'),
+    priceMinor: z.number().int().min(100).max(100_000_000_00),
+    turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
+    alsoAcceptsExchange: z.boolean().optional(),
+    alsoAcceptsFree: z.boolean().optional(),
+    notes: z.string().max(240).optional(),
+  }),
+  z.object({
+    action: z.literal('accept_exchange'),
+    exchangeWantUrl: z.string().url().max(500).optional(),
+    turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
+    notes: z.string().max(240).optional(),
+  }),
+  z.object({
+    action: z.literal('accept_free'),
+    acceptedTopic: z.string().trim().min(6).max(160),
+    turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
+    notes: z.string().max(240).optional(),
+  }),
+  z.object({ action: z.literal('decline'), notes: z.string().max(240).optional() }),
+  z.object({ action: z.literal('unsubscribe') }),
+]);
 
 export const signInbound = (secret: string, ts: number, raw: string | Buffer) => createHmac('sha256', secret).update(`inbound.${ts}.`).update(raw).digest('hex');
 
@@ -31,12 +58,45 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     return reply.type('text/html').send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;max-width:480px;margin:60px auto"><h1>Done</h1><p>You will not be contacted again.</p></body>');
   });
 
+  // 1-Click Publisher Reply Card (read-only GET + signed POST). Populates `publisher_catalog` and advances the order.
+  app.get('/api/outreach/reply/:orderId/:sig', async (req, reply) => {
+    const { orderId, sig } = req.params as { orderId: string; sig: string };
+    if (!z.string().uuid().safeParse(orderId).success || !replySigValid(config.HASH_SECRET, orderId, sig)) {
+      return reply.code(404).send(err('NOT_FOUND', 'Reply link is invalid or expired.'));
+    }
+    const view = await outreach.getReplyView(orderId);
+    if (!view) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    reply.header('cache-control', 'no-store');
+    return view;
+  });
+
+  app.post('/api/outreach/reply/:orderId/:sig', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { orderId, sig } = req.params as { orderId: string; sig: string };
+    if (!z.string().uuid().safeParse(orderId).success || !replySigValid(config.HASH_SECRET, orderId, sig)) {
+      return reply.code(404).send(err('NOT_FOUND', 'Reply link is invalid or expired.'));
+    }
+    const body = PublisherReplyBody.safeParse(req.body);
+    if (!body.success) {
+      return reply.code(400).send(err('BAD_INPUT', body.error.issues[0]?.message ?? 'Invalid reply details.'));
+    }
+    try {
+      const updated = await outreach.submitReply(orderId, body.data);
+      return { ok: true, order: toOrderView(updated) };
+    } catch (e) {
+      if (e instanceof OrderError) {
+        const code = e.code === 'NOT_FOUND' ? 404 : e.code === 'BAD_TRANSITION' ? 409 : 400;
+        return reply.code(code).send(err(e.code, e.message));
+      }
+      throw e;
+    }
+  });
+
   // Operator reads the thread to decide the quote.
   app.get('/api/operator/orders/:id/messages', async (req, reply) => {
     const u = await resolveSessionUser(req, auth);
     if (!u) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
     if (!u.emailVerified || !config.OPERATOR_EMAILS.includes(u.email.toLowerCase())) return reply.code(403).send(err('FORBIDDEN', 'Operator access only.'));
-    const id = z.string().uuid().safeParse((req.params as { id: string }).id);
+    const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     return { messages: await outreach.messages(id.data, true) };
   });

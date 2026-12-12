@@ -1,5 +1,6 @@
 import type { TargetDetails } from '@linktuno/providers';
 import { randomBytes } from 'node:crypto';
+import { maskEmail } from '@linktuno/core';
 import { hashEmail } from '@linktuno/core/server';
 import { schema, type Db } from '@linktuno/db';
 import type { EnvelopeCipher } from '../infra/keys';
@@ -16,13 +17,15 @@ import {
   type StoredTarget,
 } from '../store';
 
-const { analyses, targets, domainCache, campaigns } = schema;
+const { analyses, targets, domainCache, campaigns, emailEvents } = schema;
 type AnalysisRow = typeof analyses.$inferSelect;
 type TargetRow = typeof targets.$inferSelect;
+type TargetRowNoEnc = Omit<TargetRow, 'contactEmailEnc'>;
 type NewTarget = Omit<StoredTarget, 'id' | 'analysisId'>;
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DRAFT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const EMAIL_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 /** Arbitrary constant: only one instance runs the retention job at a time. */
 const PURGE_LOCK_ID = 727_001;
 
@@ -63,9 +66,34 @@ export class PgAnalysisStore implements AnalysisStore {
     return { analysis: await this.toAnalysis(row, []), claimToken };
   }
 
-  async get(id: string) {
+  async get(id: string, opts?: { decryptContacts?: boolean }) {
     const [row] = await this.db.select().from(analyses).where(eq(analyses.id, id)).limit(1);
     if (!row) return null;
+    const decrypt = opts?.decryptContacts !== false;
+    if (!decrypt) {
+      // ADR-006: API reads never select or decrypt `contact_email_enc`.
+      const trows = await this.db
+        .select({
+          id: targets.id,
+          analysisId: targets.analysisId,
+          position: targets.position,
+          domain: targets.domain,
+          title: targets.title,
+          nicheLabel: targets.nicheLabel,
+          category: targets.category,
+          metrics: targets.metrics,
+          details: targets.details,
+          contactEmailHash: targets.contactEmailHash,
+          hashKid: targets.hashKid,
+          contactStatus: targets.contactStatus,
+          contactSource: targets.contactSource,
+          acceptsGuestPosts: targets.acceptsGuestPosts,
+        })
+        .from(targets)
+        .where(eq(targets.analysisId, id))
+        .orderBy(asc(targets.position));
+      return this.toAnalysisWithoutDecryption(row, trows);
+    }
     const trows = await this.db.select().from(targets).where(eq(targets.analysisId, id)).orderBy(asc(targets.position));
     return await this.toAnalysis(row, trows);
   }
@@ -79,6 +107,7 @@ export class PgAnalysisStore implements AnalysisStore {
     if (patch.category !== undefined) set.category = patch.category;
     if (patch.redirectedFrom !== undefined) set.redirectedFrom = patch.redirectedFrom;
     if (patch.analysedDomain !== undefined) set.analysedDomain = patch.analysedDomain;
+    if (patch.ownRank !== undefined) set.state = { ownRank: patch.ownRank };
     if (Object.keys(set).length === 0) return;
     await this.db.update(analyses).set(set).where(eq(analyses.id, id));
   }
@@ -96,9 +125,17 @@ export class PgAnalysisStore implements AnalysisStore {
     targetId: string,
     patch: Pick<StoredTarget, 'contactEmail' | 'contactSource' | 'contactStatus'>,
   ) {
+    const mask = maskEmail(patch.contactEmail);
     await this.db
       .update(targets)
-      .set({ ...(await this.contactColumns(patch.contactEmail)), contactSource: patch.contactSource, contactStatus: patch.contactStatus })
+      .set({
+        ...(await this.contactColumns(patch.contactEmail)),
+        contactSource: patch.contactSource,
+        contactStatus: patch.contactStatus,
+        details: mask
+          ? sql`jsonb_set(coalesce(${targets.details}, '{}'::jsonb), '{contactMask}', to_jsonb(${mask}::text), true)`
+          : sql`coalesce(${targets.details}, '{}'::jsonb) - 'contactMask'`,
+      })
       .where(and(eq(targets.id, targetId), eq(targets.analysisId, analysisId)));
   }
 
@@ -140,30 +177,41 @@ export class PgAnalysisStore implements AnalysisStore {
     const [row] = await this.db.select().from(domainCache).where(eq(domainCache.domain, domain)).limit(1);
     if (!row) return null;
     if (row.expiresAt.getTime() <= Date.now()) return null;
-    const p = row.payload as { niche: string; category: string; targets: Array<NewTarget & { contactEmailEnc?: string | null }> };
+    const p = row.payload as { niche: string; category: string; ownRank?: number | null; targets: Array<NewTarget & { contactEmailEnc?: string | null }> };
     return {
       niche: p.niche,
       category: p.category,
+      ownRank: p.ownRank ?? null,
       expiresAt: row.expiresAt.getTime(),
       targets: await Promise.all(
-        p.targets.map(async ({ contactEmailEnc, ...t }) => ({
-          ...t,
-          contactEmail: contactEmailEnc ? await this.cipher.decrypt(Buffer.from(contactEmailEnc, 'base64')) : null,
-        })),
+        p.targets.map(async ({ contactEmailEnc, ...t }) => {
+          const email = contactEmailEnc ? await this.cipher.decrypt(Buffer.from(contactEmailEnc, 'base64')) : null;
+          return {
+            ...t,
+            contactEmail: email,
+            contactMask: maskEmail(email),
+          };
+        }),
       ),
     };
   }
 
   async putCache(domain: string, value: Omit<CachedAnalysis, 'expiresAt'>) {
-    // Contact emails inside the cached payload are encrypted too.
+    // Contact emails inside the cached payload are encrypted too (and no `@` hints stored in plaintext cache JSON).
     const payload = {
       niche: value.niche,
       category: value.category,
+      ownRank: value.ownRank ?? null,
       targets: await Promise.all(
-        value.targets.map(async ({ contactEmail, ...t }) => ({
-          ...t,
-          contactEmailEnc: contactEmail ? (await this.cipher.encrypt(contactEmail)).toString('base64') : null,
-        })),
+        value.targets.map(async ({ contactEmail, contactMask: _m, details, ...t }) => {
+          const cleanDetails = details ? { ...details } : undefined;
+          if (cleanDetails) delete cleanDetails.contactMask;
+          return {
+            ...t,
+            ...(cleanDetails ? { details: cleanDetails } : {}),
+            contactEmailEnc: contactEmail ? (await this.cipher.encrypt(contactEmail)).toString('base64') : null,
+          };
+        }),
       ),
     };
     const expiresAt = new Date(Date.now() + CACHE_TTL_MS);
@@ -187,6 +235,7 @@ export class PgAnalysisStore implements AnalysisStore {
         .delete(campaigns)
         .where(and(eq(campaigns.status, 'draft'), lt(campaigns.createdAt, new Date(now.getTime() - DRAFT_RETENTION_MS))))
         .returning({ id: campaigns.id });
+      await tx.delete(emailEvents).where(lt(emailEvents.receivedAt, new Date(now.getTime() - EMAIL_EVENTS_RETENTION_MS)));
       return { analyses: a.length, cache: c.length, drafts: d.length };
     });
   }
@@ -200,6 +249,8 @@ export class PgAnalysisStore implements AnalysisStore {
   }
 
   private async toInsert(analysisId: string, t: NewTarget, position: number): Promise<typeof targets.$inferInsert> {
+    const mask = t.contactMask ?? maskEmail(t.contactEmail);
+    const details: TargetDetails = { ...(t.details ?? {}), ...(mask ? { contactMask: mask } : {}) };
     return {
       analysisId,
       position,
@@ -208,7 +259,7 @@ export class PgAnalysisStore implements AnalysisStore {
       nicheLabel: t.nicheLabel,
       category: t.category,
       metrics: t.metrics,
-      details: t.details ?? {},
+      details,
       acceptsGuestPosts: t.acceptsGuestPosts,
       contactSource: t.contactSource,
       contactStatus: t.contactStatus,
@@ -216,7 +267,8 @@ export class PgAnalysisStore implements AnalysisStore {
     };
   }
 
-  private async toTarget(r: TargetRow): Promise<StoredTarget> {
+  private toTargetWithoutDecryption(r: TargetRowNoEnc): StoredTarget {
+    const details = (r.details ?? {}) as TargetDetails;
     return {
       id: r.id,
       analysisId: r.analysisId,
@@ -225,11 +277,62 @@ export class PgAnalysisStore implements AnalysisStore {
       nicheLabel: r.nicheLabel,
       category: r.category,
       metrics: (r.metrics ?? {}) as Record<string, number | string>,
-      details: (r.details ?? {}) as TargetDetails,
+      details,
       acceptsGuestPosts: r.acceptsGuestPosts,
-      contactEmail: r.contactEmailEnc ? await this.cipher.decrypt(r.contactEmailEnc) : null,
+      contactEmail: null,
+      contactMask: details.contactMask ?? null,
+      contactEmailHash: r.contactEmailHash,
+      hashKid: r.hashKid,
       contactSource: r.contactSource,
       contactStatus: r.contactStatus,
+    };
+  }
+
+  private async toTarget(r: TargetRow): Promise<StoredTarget> {
+    const details = (r.details ?? {}) as TargetDetails;
+    const contactEmail = r.contactEmailEnc ? await this.cipher.decrypt(r.contactEmailEnc) : null;
+    return {
+      id: r.id,
+      analysisId: r.analysisId,
+      domain: r.domain,
+      title: r.title,
+      nicheLabel: r.nicheLabel,
+      category: r.category,
+      metrics: (r.metrics ?? {}) as Record<string, number | string>,
+      details,
+      acceptsGuestPosts: r.acceptsGuestPosts,
+      contactEmail,
+      contactMask: details.contactMask ?? maskEmail(contactEmail),
+      contactEmailHash: r.contactEmailHash,
+      hashKid: r.hashKid,
+      contactSource: r.contactSource,
+      contactStatus: r.contactStatus,
+    };
+  }
+
+  private readOwnRank(r: AnalysisRow): number | null {
+    const st = r.state as { ownRank?: unknown } | null;
+    return typeof st?.ownRank === 'number' && Number.isFinite(st.ownRank) ? st.ownRank : null;
+  }
+
+  private toAnalysisWithoutDecryption(r: AnalysisRow, trows: TargetRowNoEnc[]): StoredAnalysis {
+    return {
+      id: r.id,
+      userId: r.userId,
+      claimTokenHash: r.claimTokenHash,
+      claimExpiresAt: r.claimExpiresAt,
+      inputUrl: r.inputUrl,
+      analysedDomain: r.analysedDomain,
+      redirectedFrom: r.redirectedFrom,
+      niche: r.niche,
+      category: r.category,
+      ownRank: this.readOwnRank(r),
+      status: r.status as AnalysisStatusValue,
+      step: (r.step ?? null) as AnalysisStep | null,
+      error: (r.error ?? null) as { code: AnalysisErrorCode; message: string } | null,
+      ipHash: r.ipHash,
+      createdAt: r.createdAt,
+      targets: trows.map((t) => this.toTargetWithoutDecryption(t)),
     };
   }
 
@@ -244,6 +347,7 @@ export class PgAnalysisStore implements AnalysisStore {
       redirectedFrom: r.redirectedFrom,
       niche: r.niche,
       category: r.category,
+      ownRank: this.readOwnRank(r),
       status: r.status as AnalysisStatusValue,
       step: (r.step ?? null) as AnalysisStep | null,
       error: (r.error ?? null) as { code: AnalysisErrorCode; message: string } | null,

@@ -6,12 +6,14 @@ import { PgLedgerRepo } from '../stores/pg-ledger-repo';
 
 export type Actor = 'customer' | 'operator' | 'publisher' | 'system';
 
+export type OrderKind = 'paid' | 'exchange' | 'free';
+
 export interface Order {
   id: string;
   userId: string;
   domain: string;
   analysisId: string | null;
-  kind: 'paid' | 'exchange';
+  kind: OrderKind;
   status: OrderStatus;
   currency: LedgerCurrency;
   publisherPrice: number | null;
@@ -21,6 +23,9 @@ export interface Order {
   targetUrl: string | null;
   budget: number | null;
   exchangeUrls: string[];
+  pitchTopics: string[];
+  sampleUrls: string[];
+  acceptedTopic: string | null;
 }
 
 export class OrderError extends Error {
@@ -35,7 +40,9 @@ export class OrderError extends Error {
 interface Row {
   id: string; user_id: string; domain: string; analysis_id: string | null; kind: string; status: OrderStatus; currency: LedgerCurrency;
   publisher_price: string | null; fee: string | null; total: string | null; live_url: string | null; target_url: string | null; budget: string | null; exchange_urls: unknown;
+  pitch_topics?: unknown; sample_urls?: unknown; accepted_topic?: string | null;
 }
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((u): u is string => typeof u === 'string') : []);
 const toOrder = (r: Row): Order => ({
   id: r.id, userId: r.user_id, domain: r.domain, analysisId: r.analysis_id, kind: r.kind as Order['kind'], status: r.status, currency: r.currency,
   publisherPrice: r.publisher_price === null ? null : Number(r.publisher_price),
@@ -43,7 +50,10 @@ const toOrder = (r: Row): Order => ({
   total: r.total === null ? null : Number(r.total),
   liveUrl: r.live_url, targetUrl: r.target_url,
   budget: r.budget === null ? null : Number(r.budget),
-  exchangeUrls: Array.isArray(r.exchange_urls) ? r.exchange_urls.filter((u): u is string => typeof u === 'string') : [],
+  exchangeUrls: strList(r.exchange_urls),
+  pitchTopics: strList(r.pitch_topics),
+  sampleUrls: strList(r.sample_urls),
+  acceptedTopic: r.accepted_topic ?? null,
 });
 
 /** Called by `verifyAndRelease`: true only if our own check sees the link live on the publisher's page. */
@@ -63,12 +73,34 @@ export class OrderService {
     this.ledger = new PgLedgerRepo(pool);
   }
 
-  async create(a: { userId: string; domain: string; kind?: 'paid' | 'exchange'; currency?: LedgerCurrency; analysisId?: string; targetUrl?: string; budget?: number; exchangeUrls?: string[] }): Promise<Order> {
+  async create(a: {
+    userId: string;
+    domain: string;
+    kind?: OrderKind;
+    currency?: LedgerCurrency;
+    analysisId?: string;
+    targetUrl?: string;
+    budget?: number;
+    exchangeUrls?: string[];
+    pitchTopics?: string[];
+    sampleUrls?: string[];
+  }): Promise<Order> {
     const domain = a.domain.trim().toLowerCase();
     if (!domain) throw new OrderError('BAD_INPUT', 'domain is required');
     const r = await this.pool.query<Row>(
-      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) returning *',
-      [a.userId, domain, a.kind ?? 'paid', a.currency ?? 'INR', a.analysisId ?? null, a.targetUrl ?? null, a.budget ?? null, JSON.stringify(a.exchangeUrls ?? [])],
+      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls, pitch_topics, sample_urls) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb) returning *',
+      [
+        a.userId,
+        domain,
+        a.kind ?? 'paid',
+        a.currency ?? 'INR',
+        a.analysisId ?? null,
+        a.targetUrl ?? null,
+        a.budget ?? null,
+        JSON.stringify(a.exchangeUrls ?? []),
+        JSON.stringify(a.pitchTopics ?? []),
+        JSON.stringify(a.sampleUrls ?? []),
+      ],
     );
     const order = toOrder(r.rows[0] as Row);
     await this.pool.query("insert into order_events (order_id, to_status, actor) values ($1,'matched','system')", [order.id]);
@@ -106,15 +138,28 @@ export class OrderService {
     return this.step(orderId, 'contacted', 'system');
   }
 
-  /** The publisher (or operator on their behalf) names a price. 0 means "link exchange". */
-  async recordQuote(orderId: string, publisherPrice: number, actor: Actor = 'operator'): Promise<Order> {
+  /** The publisher (or operator on their behalf) names a price. 0 means "link exchange" or "free editorial". */
+  async recordQuote(
+    orderId: string,
+    publisherPrice: number,
+    actor: Actor = 'operator',
+    opts: { acceptedTopic?: string | null; note?: string } = {},
+  ): Promise<Order> {
     return this.step(orderId, 'quoted', actor, {
+      ...(opts.note ? { note: opts.note } : {}),
       before: (o) => {
-        if (o.kind === 'exchange' && publisherPrice !== 0) throw new OrderError('BAD_INPUT', 'An exchange order has no price');
+        if ((o.kind === 'exchange' || o.kind === 'free') && publisherPrice !== 0) {
+          throw new OrderError('BAD_INPUT', `A ${o.kind === 'exchange' ? 'link exchange' : 'free editorial'} order has no price`);
+        }
       },
       patch: () => {
         const q = this.quoteOf(publisherPrice);
-        return { publisher_price: q.publisherPrice, fee: q.fee, total: q.total };
+        return {
+          publisher_price: q.publisherPrice,
+          fee: q.fee,
+          total: q.total,
+          ...(opts.acceptedTopic !== undefined ? { accepted_topic: opts.acceptedTopic } : {}),
+        };
       },
     });
   }
@@ -227,14 +272,14 @@ export class OrderService {
     await c.query('insert into order_events (order_id, from_status, to_status, actor, note) values ($1,$2,$3,$4,$5)', [o.id, o.status, to, actor, note ?? null]);
   }
 
-  private async step(orderId: string, to: OrderStatus, actor: Actor, opts: { before?: (o: Order) => void; patch?: () => Record<string, unknown> } = {}): Promise<Order> {
+  private async step(orderId: string, to: OrderStatus, actor: Actor, opts: { before?: (o: Order) => void; patch?: () => Record<string, unknown>; note?: string } = {}): Promise<Order> {
     return this.withOrder(orderId, async (c, o) => {
       this.assertTransition(o.status, to);
       opts.before?.(o);
       const patch = { ...(opts.patch?.() ?? {}), status: to };
       const keys = Object.keys(patch);
       await c.query(`update orders set ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} where id = $1`, [o.id, ...keys.map((k) => (patch as Record<string, unknown>)[k])]);
-      await this.event(c, o, to, actor);
+      await this.event(c, o, to, actor, opts.note);
     });
   }
 

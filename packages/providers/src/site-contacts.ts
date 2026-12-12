@@ -1,4 +1,4 @@
-import { registrableDomain } from '@linktuno/core';
+import { registrableDomain, sameRegistrableDomain } from '@linktuno/core';
 import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
 import { extractEmails, rankEmails } from './emails';
 import { RobotsRules } from './robots';
@@ -16,6 +16,8 @@ export interface SiteContactOptions {
   /** Hard cap on pages fetched per site (default 5). */
   maxPages?: number;
   paths?: string[];
+  /** Stop opening more pages after this long per site (default 12 s): one slow site must not hold up a whole analysis. */
+  deadlineMs?: number;
 }
 
 /**
@@ -26,7 +28,8 @@ export class SiteContactProvider implements ContactProvider {
   constructor(private readonly opts: SiteContactOptions) {}
 
   async findContact(domain: string): Promise<Contact | null> {
-    const { fetcher, hasMx, agentToken = 'LinktunoBot', maxPages = 5, paths = CONTACT_PATHS } = this.opts;
+    const { fetcher, hasMx, agentToken = 'LinktunoBot', maxPages = 5, paths = CONTACT_PATHS, deadlineMs = 12_000 } = this.opts;
+    const started = Date.now();
     const origin = `https://${domain}`;
 
     let robots: RobotsRules | null = null;
@@ -40,13 +43,14 @@ export class SiteContactProvider implements ContactProvider {
     const candidates: { email: string; page: string }[] = [];
     let fetched = 0;
     for (const path of paths) {
-      if (fetched >= maxPages) break;
+      if (fetched >= maxPages || Date.now() - started > deadlineMs) break;
       if (robots && !robots.allows(path)) continue;
       const page = `${origin}${path}`;
       try {
         fetched++;
         const res = await fetcher(page, { acceptContentTypes: ['text/html', 'application/xhtml+xml'], timeoutMs: 8000 });
         if (res.status !== 200) continue;
+        if (!sameRegistrableDomain(new URL(res.finalUrl).hostname, domain)) continue;
         for (const email of extractEmails(res.text())) candidates.push({ email, page });
       } catch (err) {
         if (err instanceof SafeFetchError && (err.code === 'SSRF_BLOCKED' || err.code === 'INVALID_URL')) return null;

@@ -68,7 +68,7 @@ export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDe
     if (campaign.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this campaign.'));
     if (campaign.status !== 'draft') return reply.code(409).send(err('ALREADY_SENT', 'This campaign has already been sent.'));
 
-    const analysis = await store.get(campaign.analysisId);
+    const analysis = await store.get(campaign.analysisId, { decryptContacts: false });
     if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     const gate = await checkSendGates({ user, analysis, accounts, fetcher });
     if (!gate.ok) return reply.code(gate.status).send(err(gate.code, gate.message));

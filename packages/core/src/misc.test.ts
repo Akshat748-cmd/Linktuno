@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CATEGORIES, detectCategory } from './categories';
-import { sanitizeScraped } from './sanitize';
+import { maskEmail, sanitizeScraped } from './sanitize';
 import { CAMPAIGN_TARGET_TRANSITIONS, canTransition } from './state-machines';
 import { tryReserve, utcDay } from './quota';
 import { hashEmail, normalizeEmail } from './server';
@@ -21,6 +21,16 @@ describe('sanitizeScraped', () => {
     expect(sanitizeScraped('a\u0000b\n\n c‮')).toBe('a b c');
     expect(sanitizeScraped('x'.repeat(500)).length).toBe(200);
     expect(sanitizeScraped(42)).toBe('');
+  });
+});
+
+describe('maskEmail', () => {
+  it('masks local-part while preserving domain for UI trust previews', () => {
+    expect(maskEmail('Editor@NorthJournal.example')).toBe('ed***@northjournal.example');
+    expect(maskEmail('hi@blog.io')).toBe('h***@blog.io');
+    expect(maskEmail('a@blog.io')).toBe('a***@blog.io');
+    expect(maskEmail(null)).toBeNull();
+    expect(maskEmail('not-an-email')).toBeNull();
   });
 });
 

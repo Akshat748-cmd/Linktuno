@@ -75,6 +75,13 @@ describe('RobotsRules', () => {
   it('an empty or missing Disallow allows everything', () => {
     expect(new RobotsRules('User-agent: *\nDisallow:', 'LinktunoBot').allows('/anything')).toBe(true);
   });
+  it('handles pathological wildcard chains in linear time (ReDoS-safe)', () => {
+    const evil = 'User-agent: *\nDisallow: ' + '/*a'.repeat(30) + '$\n';
+    const r = new RobotsRules(evil, 'LinktunoBot');
+    const start = Date.now();
+    expect(r.allows('/' + 'a'.repeat(80) + 'b')).toBe(true);
+    expect(Date.now() - start).toBeLessThan(50);
+  });
 });
 
 function site(pages: Record<string, string>, robots?: string): { fetcher: SafeFetcher; hits: string[] } {
@@ -145,5 +152,17 @@ describe('SiteContactProvider', () => {
       throw new SafeFetchError('SSRF_BLOCKED', 'private address');
     };
     expect(await new SiteContactProvider({ fetcher: blocked }).findContact('internal.test')).toBeNull();
+  });
+
+  it('gives up opening more pages once the per-site deadline has passed', async () => {
+    let fetches = 0;
+    const slow: SafeFetcher = async (url) => {
+      fetches++;
+      await new Promise((r) => setTimeout(r, 30));
+      return { status: url.endsWith('/robots.txt') ? 404 : 200, headers: {}, body: Buffer.from(''), text: () => page('<p>nothing</p>'), finalUrl: url, redirects: 0 };
+    };
+    const r = await new SiteContactProvider({ fetcher: slow, deadlineMs: 50 }).findContact('slow.example');
+    expect(r).toBeNull();
+    expect(fetches).toBeLessThan(6); // robots.txt + a couple of pages, not all eight
   });
 });

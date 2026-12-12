@@ -1,5 +1,5 @@
 import type { TargetView } from '@linktuno/shared-types';
-import { TargetInsights } from './TargetInsights';
+import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from './TargetInsights';
 
 const GRADIENTS = [
   'linear-gradient(135deg,#3b82f6,#2563eb)',
@@ -44,13 +44,20 @@ export function TargetCard({ target, index }: { target: TargetView; index: numbe
         <div className="t-domain">{target.domain}</div>
         <div className="t-title" title={target.title}>{target.title}</div>
         <Stats metrics={target.metrics} />
-        <TargetInsights target={target} />
+        <TargetInsights target={target} showIndustries={false} />
         <div className="t-meta">
-          <span className="chip">{target.categoryLabel}</span>
+          <span className={`chip ${target.siteType === 'listicle' ? 'accent' : ''}`}>
+            {SITE_TYPE_LABELS[target.siteType] ?? 'Blog'}
+          </span>
           <span className={`chip ${target.contactAvailable ? 'ok' : ''}`}>
             <span className="dot" />
-            {target.contactAvailable ? 'Contact available' : 'No contact found'}
+            {formatContactLabel(target)}
           </span>
+          {target.catalog?.acceptsPaid && target.catalog.paidPriceMinor !== null && (
+            <span className="chip accent">
+              Instant quote {target.catalog.currency === 'USD' ? '$' : '₹'}{Math.round(target.catalog.paidPriceMinor / 100)}
+            </span>
+          )}
           {target.acceptsGuestPosts === true && <span className="chip accent">Accepts guest posts</span>}
         </div>
       </div>

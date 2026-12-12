@@ -6,11 +6,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
-import { TargetInsights } from '../../../../components/TargetInsights';
 import { Alert } from '../../../../components/Icons';
 import { SendReadiness } from '../../../../components/SendReadiness';
-import { ApiError, getAnalysis, getProfile, getTargets, listDomains, placeOrders } from '../../../../lib/api';
-import { loadDraft, type Draft } from '../../../../lib/draft';
+import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
+import { ApiError, getAnalysis, getProfile, getTargets, listDomains, placeOrders, type OrderKind } from '../../../../lib/api';
+import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -37,12 +37,14 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
       try {
         const want = new Set(Object.keys(draft.selected));
         const found: TargetView[] = [];
-        let page = 1;
-        for (;;) {
-          const p = await getTargets(id, page);
-          for (const t of p.items) if (want.has(t.id)) found.push(t);
-          if (found.length >= want.size || page >= p.totalPages) break;
-          page += 1;
+        if (want.size > 0) {
+          let page = 1;
+          for (;;) {
+            const p = await getTargets(id, page);
+            for (const t of p.items) if (want.has(t.id)) found.push(t);
+            if (found.length >= want.size || page >= p.totalPages) break;
+            page += 1;
+          }
         }
         const [a, pr, ds] = await Promise.all([getAnalysis(id), getProfile(), listDomains()]);
         if (cancelled) return;
@@ -60,6 +62,16 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
     };
   }, [id, user, draft]);
 
+  function removeTarget(targetId: string) {
+    if (!draft) return;
+    const nextSelected = { ...draft.selected };
+    delete nextSelected[targetId];
+    const nextDraft = { ...draft, selected: nextSelected };
+    saveDraft(id, nextDraft);
+    setDraft(nextDraft);
+    setSelected((prev) => (prev ? prev.filter((t) => t.id !== targetId) : prev));
+  }
+
   const domain = domains.find((d) => d.domain === analysed) ?? null;
   const verified = domains.filter((d) => d.verified).map((d) => d.domain);
   const onVerified = (raw: string) => {
@@ -71,20 +83,38 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
     }
   };
 
-  const industries = useMemo(() => {
+  // Summary counts + Industry-grouped targets for the final review screen.
+  const { industries, groupedByIndustry } = useMemo(() => {
     const by = new Map<string, number>();
+    const groups = new Map<string, TargetView[]>();
     for (const t of selected ?? []) {
       const labels = t.industries.length > 0 ? t.industries.map((i) => i.label) : [t.categoryLabel];
       for (const label of labels) by.set(label, (by.get(label) ?? 0) + 1);
+      const primary = labels[0] ?? 'General';
+      const bucket = groups.get(primary) ?? [];
+      bucket.push(t);
+      groups.set(primary, bucket);
     }
-    return [...by.entries()].sort((a, b) => b[1] - a[1]);
+    return {
+      industries: [...by.entries()].sort((a, b) => b[1] - a[1]),
+      groupedByIndustry: [...groups.entries()].sort((a, b) => b[1].length - a[1].length),
+    };
   }, [selected]);
 
-  const exchange = Boolean(draft?.exchangeOn);
+  const kind: OrderKind = draft?.exchangeOn ? 'exchange' : draft?.freeOn ? 'free' : 'paid';
   const exchangeUrls = (draft?.exchangeUrls ?? []).map((u) => u.trim()).filter(Boolean);
+  const pitchTopics = (draft?.pitchTopics ?? []).map((t) => t.trim()).filter((t) => t.length >= 6);
+  const sampleUrls = (draft?.sampleUrls ?? []).map((u) => u.trim()).filter(Boolean);
+
   const ready = Boolean(profile?.emailVerified && domain?.verified);
   const targetOk = targetUrl.trim() !== '' && onVerified(targetUrl);
-  const canSubmit = ready && targetOk && (selected?.length ?? 0) > 0 && !submitting && (!exchange || exchangeUrls.every(onVerified));
+  const modeValid =
+    kind === 'exchange'
+      ? exchangeUrls.length > 0 && exchangeUrls.every(onVerified)
+      : kind === 'free'
+        ? pitchTopics.length > 0 && sampleUrls.every(onVerified)
+        : true;
+  const canSubmit = ready && targetOk && (selected?.length ?? 0) > 0 && !submitting && modeValid;
 
   async function submit() {
     if (!draft || !selected || !canSubmit) return;
@@ -92,7 +122,7 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
     setSubmitError(null);
     try {
       const budgets: Record<string, number> = {};
-      if (!exchange) {
+      if (kind === 'paid') {
         for (const [tid, text] of Object.entries(draft.selected)) {
           const r = text.trim() ? parsePriceToMinor(text) : null;
           if (r && r.ok) budgets[tid] = r.minor;
@@ -101,10 +131,12 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
       await placeOrders({
         analysisId: id,
         targetIds: selected.map((t) => t.id),
-        kind: exchange ? 'exchange' : 'paid',
+        kind,
         targetUrl: /^https?:\/\//i.test(targetUrl) ? targetUrl.trim() : `https://${targetUrl.trim()}`,
         budgets,
-        exchangeUrls: exchange ? exchangeUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)) : [],
+        exchangeUrls: kind === 'exchange' ? exchangeUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)) : [],
+        pitchTopics: kind === 'free' ? pitchTopics : [],
+        sampleUrls: kind === 'free' ? sampleUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)) : [],
       });
       router.push('/orders');
     } catch (e) {
@@ -140,12 +172,22 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
     );
   }
 
+  const modeHeading = kind === 'exchange' ? 'Link exchange' : kind === 'free' ? 'Free editorial guest post' : 'Paid placement';
+  const actionLabel =
+    kind === 'exchange' ? 'Send exchange requests' : kind === 'free' ? 'Send editorial pitches' : 'Request quotes';
+  const countLabel =
+    kind === 'exchange' ? 'exchange requests' : kind === 'free' ? 'editorial pitches' : 'quote requests';
+
   return (
     <div className="col wide">
       <Link href={`/analyse/${id}/targets`} className="back-link">← Choose sites</Link>
       <h1 className="res-title">Review your <span className="grad-text">requests</span></h1>
       <p className="res-sub">
-        We contact each site owner for you and ask for their price. You see the full price (their price plus our fee) and approve it before any money is held.
+        {kind === 'paid'
+          ? 'We contact each site owner for you and ask for their price. You see the full price (their price plus our fee) and approve it before any money is held.'
+          : kind === 'exchange'
+            ? 'We send your peer link-exchange proposal to each site owner and let you know when they accept.'
+            : 'We send your tailored editorial topic headlines and writing samples to each publication.'}
       </p>
 
       {profile && <SendReadiness profile={profile} analysedDomain={analysed} domain={domain} onProfile={setProfile} onDomain={(d) => setDomains((all) => [...all.filter((x) => x.domain !== d.domain), d])} />}
@@ -153,58 +195,100 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
       {industries.length > 0 && (
         <section className="card glass">
           <h2>Industries these sites work in</h2>
-          <p className="sub" style={{ marginBottom: 8 }}>Make sure the page you promote is relevant to them.</p>
+          <p className="sub" style={{ marginBottom: 8 }}>Make sure the page you promote matches each industry below — remove any site that isn&apos;t a fit right here.</p>
           <div className="industry-row">{industries.map(([label, n]) => <span key={label} className="chip accent">{label} · {n}</span>)}</div>
         </section>
       )}
 
       <section className="card glass">
-        <h2>{exchange ? 'Link exchange' : 'Paid placement'}</h2>
+        <h2>{modeHeading}</h2>
         <label className="field" style={{ display: 'block', marginTop: 10 }}>
           <span>Page you want linked</span>
           <input style={{ width: '100%' }} value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder={`https://${analysed || 'yoursite.com'}/page`} />
           {targetUrl && !targetOk && verified.length > 0 && <span className="hint error">Must be a page on one of your verified domains.</span>}
         </label>
-        {exchange && (
+        {kind === 'exchange' && (
           <div style={{ marginTop: 12 }}>
             <strong>Pages you offer in return</strong>
             <ul>{exchangeUrls.map((u) => <li key={u}>{u}{!onVerified(u) && <span className="hint error"> · not on a verified domain</span>}</li>)}</ul>
           </div>
         )}
+        {kind === 'free' && (
+          <div style={{ marginTop: 12 }}>
+            <strong>Proposed editorial headlines</strong>
+            <ol>{pitchTopics.map((topic, idx) => <li key={idx}>{topic}</li>)}</ol>
+            {sampleUrls.length > 0 && (
+              <>
+                <strong>Writing samples</strong>
+                <ul>{sampleUrls.map((u) => <li key={u}>{u}{!onVerified(u) && <span className="hint error"> · not on a verified domain</span>}</li>)}</ul>
+              </>
+            )}
+          </div>
+        )}
       </section>
 
-      <div className="targets">
-        {(selected ?? []).map((t) => {
-          const budget = draft?.selected[t.id]?.trim();
-          const r = budget ? parsePriceToMinor(budget) : null;
-          const rank = num(t.metrics['rank']);
-          const above = num(t.metrics['keywordsAbove']);
-          return (
-            <article key={t.id} className="target glass">
-              <div className="t-body">
-                <div className="t-domain">{t.domain}</div>
-                <TargetInsights target={t} limit={3} />
-                <div className="industry-row">
-                  <span className="chip">{t.categoryLabel}</span>
-                  {t.nicheLabel && t.nicheLabel !== t.categoryLabel && <span className="chip">{t.nicheLabel}</span>}
-                  {rank !== null && <span className="chip">Rank {Math.round(rank)}</span>}
-                  {above !== null && <span className="chip accent">{above} keywords above you</span>}
-                </div>
-              </div>
-              {!exchange && <div className="muted">{r && r.ok ? `Budget ${formatPrice(r.minor, draft?.currency ?? 'INR')}` : 'No budget set'}</div>}
-            </article>
-          );
-        })}
-      </div>
+      {groupedByIndustry.map(([industryName, items]) => (
+        <section key={industryName} style={{ marginTop: 18 }}>
+          <div className="industry-row" style={{ marginBottom: 10 }}>
+            <span className="chip accent">{industryName}</span>
+            <span className="muted">{items.length} site{items.length === 1 ? '' : 's'}</span>
+          </div>
+          <div className="targets">
+            {items.map((t) => {
+              const budget = draft?.selected[t.id]?.trim();
+              const r = budget ? parsePriceToMinor(budget) : null;
+              const rank = num(t.metrics['rank']);
+              const above = num(t.metrics['keywordsAbove']);
+              return (
+                <article key={t.id} className="target glass">
+                  <div className="t-body">
+                    <div className="t-domain">{t.domain}</div>
+                    <TargetInsights target={t} limit={3} showIndustries={true} />
+                    <div className="industry-row" style={{ marginTop: 8 }}>
+                      <span className="chip">{SITE_TYPE_LABELS[t.siteType] ?? 'Blog'}</span>
+                      <span className={`chip ${t.contactAvailable ? 'ok' : ''}`}>
+                        <span className="dot" />
+                        {formatContactLabel(t)}
+                      </span>
+                      {rank !== null && <span className="chip">Rank {Math.round(rank)}</span>}
+                      {above !== null && <span className="chip accent">{above} keywords above you</span>}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
+                    {kind === 'paid' && (
+                      <div className="muted">
+                        {t.catalog?.acceptsPaid && t.catalog.paidPriceMinor !== null
+                          ? `Instant rate ${formatPrice(t.catalog.paidPriceMinor, t.catalog.currency)}`
+                          : r && r.ok
+                            ? `Budget ${formatPrice(r.minor, draft?.currency ?? 'INR')}`
+                            : 'No budget set'}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: 34, padding: '0 12px', fontSize: 13 }}
+                      aria-label={`Remove ${t.domain}`}
+                      onClick={() => removeTarget(t.id)}
+                    >
+                      ✕ Remove
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ))}
 
       <div className="sticky-bar glass">
         <div>
-          <strong>{selected?.length ?? 0}</strong> {exchange ? 'exchange requests' : 'quote requests'}
+          <strong>{selected?.length ?? 0}</strong> {countLabel}
           {submitError && <div className="hint error">{submitError}</div>}
           {!ready && <div className="hint error">Finish the checks above first.</div>}
         </div>
         <button className="btn btn-primary btn-lg" disabled={!canSubmit} onClick={() => void submit()}>
-          {submitting ? 'Sending…' : exchange ? 'Send exchange requests' : 'Request quotes'}
+          {submitting ? 'Sending…' : actionLabel}
         </button>
       </div>
     </div>

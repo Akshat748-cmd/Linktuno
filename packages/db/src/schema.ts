@@ -375,11 +375,32 @@ export const orders = pgTable(
     budget: bigint('budget', { mode: 'number' }),
     /** Pages of the customer's own verified site offered in a link exchange. */
     exchangeUrls: jsonb('exchange_urls').notNull().default(sql`'[]'::jsonb`),
+    /** Proposed editorial article headlines when `kind = 'free'`. */
+    pitchTopics: jsonb('pitch_topics').notNull().default(sql`'[]'::jsonb`),
+    /** Writing sample URLs on the customer's verified domains when `kind = 'free'`. */
+    sampleUrls: jsonb('sample_urls').notNull().default(sql`'[]'::jsonb`),
+    /** Headline approved by the publisher when accepting a free editorial pitch. */
+    acceptedTopic: text('accepted_topic'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [index('orders_user_idx').on(t.userId, t.createdAt), index('orders_status_idx').on(t.status)],
 );
+
+/** Opt-in publisher supply catalog: populated whenever a site owner submits a 1-click reply card. */
+export const publisherCatalog = pgTable('publisher_catalog', {
+  domain: text('domain').primaryKey(),
+  acceptsPaid: boolean('accepts_paid').notNull().default(false),
+  paidPriceMinor: bigint('paid_price_minor', { mode: 'number' }),
+  currency: currency('currency').notNull().default('INR'),
+  acceptsExchange: boolean('accepts_exchange').notNull().default(false),
+  exchangeWantUrl: text('exchange_want_url'),
+  acceptsFree: boolean('accepts_free').notNull().default(false),
+  turnaroundDays: integer('turnaround_days'),
+  notes: text('notes'),
+  optedInAt: timestamp('opted_in_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAt(),
+});
 
 export const orderEvents = pgTable(
   'order_events',

@@ -1,18 +1,20 @@
 'use client';
 
 import { parsePriceToMinor, type Currency } from '@linktuno/core';
-import type { DomainView, TargetsPage, TargetView } from '@linktuno/shared-types';
+import type { AnalysisView, DomainView, TargetsPage, TargetView } from '@linktuno/shared-types';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
-import { TargetInsights } from '../../../../components/TargetInsights';
-import { Alert } from '../../../../components/Icons';
-import { ApiError, getTargets, listDomains } from '../../../../lib/api';
 import { ConfirmDialog } from '../../../../components/ConfirmDialog';
+import { Alert } from '../../../../components/Icons';
+import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
+import { ApiError, getAnalysis, getTargets, getTopicIdeas, listDomains } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const MAX_EXCHANGE_URLS = 3;
+const MAX_SAMPLE_URLS = 2;
+const MAX_EXCHANGE_RANK_GAP = 25;
 
 function priceError(text: string): string | null {
   if (text.trim() === '') return null;
@@ -21,8 +23,8 @@ function priceError(text: string): string | null {
   return r.reason === 'OUT_OF_RANGE' ? 'Between 0 and 1,000,000.' : 'Use a number with up to 2 decimals.';
 }
 
-/** An exchange link must be http(s) and live on one of the user's verified domains. */
-function exchangeUrlError(value: string, verified: string[]): string | null {
+/** An exchange or writing-sample link must be http(s) and live on one of the user's verified domains. */
+function verifiedUrlError(value: string, verified: string[]): string | null {
   const v = value.trim();
   if (!v) return null;
   let u: URL;
@@ -32,9 +34,17 @@ function exchangeUrlError(value: string, verified: string[]): string | null {
     return 'Enter a valid URL.';
   }
   const host = u.hostname.toLowerCase().replace(/^www\./, '');
-  // No verified domain yet: the next screen walks you through verifying one, so only the format is checked here.
   if (verified.length === 0) return null;
   if (!verified.some((d) => host === d || host.endsWith(`.${d}`))) return 'Must be on one of your verified domains.';
+  return null;
+}
+
+function exchangeIneligibleReason(t: TargetView, ownRank: number | null): string | null {
+  if (t.siteType === 'competitor') return 'Direct competitor — not eligible for link swap';
+  const rank = typeof t.metrics['rank'] === 'number' ? t.metrics['rank'] : null;
+  if (rank !== null && ownRank !== null && rank - ownRank > MAX_EXCHANGE_RANK_GAP) {
+    return `Rank ${Math.round(rank)} vs your Rank ${Math.round(ownRank)} — gap > ${MAX_EXCHANGE_RANK_GAP} for peer swap`;
+  }
   return null;
 }
 
@@ -44,17 +54,25 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const { user, loading: authLoading, open } = useAuth();
   const [page, setPage] = useState(1);
   const [data, setData] = useState<TargetsPage | null>(null);
+  const [analysis, setAnalysis] = useState<AnalysisView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [domains, setDomains] = useState<DomainView[]>([]);
   const [triedNext, setTriedNext] = useState(false);
   const [poll, setPoll] = useState(0);
   const [askExchange, setAskExchange] = useState(false);
+  const [loadingTopics, setLoadingTopics] = useState(false);
 
   useEffect(() => setDraft(loadDraft(id)), [id]);
   useEffect(() => {
     if (draft) saveDraft(id, draft);
   }, [id, draft]);
+
+  useEffect(() => {
+    if (!user) return;
+    getAnalysis(id).then(setAnalysis).catch(() => undefined);
+    listDomains().then((r) => setDomains(r.domains)).catch(() => undefined);
+  }, [id, user]);
 
   useEffect(() => {
     if (!user) return;
@@ -68,7 +86,6 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
     };
   }, [id, page, user, poll]);
 
-  // Contacts are looked up in the background after claiming: refresh until none are pending.
   const pending = data?.pending ?? 0;
   useEffect(() => {
     if (pending === 0) return;
@@ -76,23 +93,28 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
     return () => clearTimeout(t);
   }, [pending, poll]);
 
-  useEffect(() => {
-    if (user) listDomains().then((r) => setDomains(r.domains)).catch(() => undefined);
-  }, [user]);
-
   const update = useCallback((fn: (d: Draft) => Draft) => setDraft((d) => (d ? fn(d) : d)), []);
+  const ownRank = analysis?.ownRank ?? null;
+  const isExchange = Boolean(draft?.exchangeOn);
+  const isFree = !isExchange && Boolean(draft?.freeOn);
+  const isPaid = !isExchange && !isFree;
+
+  const canSelectTarget = useCallback(
+    (t: TargetView) => t.contactAvailable && (!isExchange || exchangeIneligibleReason(t, ownRank) === null),
+    [isExchange, ownRank],
+  );
 
   const toggle = (t: TargetView) =>
     update((d) => {
       const selected = { ...d.selected };
       if (t.id in selected) delete selected[t.id];
-      else selected[t.id] = '';
+      else if (canSelectTarget(t)) selected[t.id] = '';
       return { ...d, selected };
     });
 
   const setPrice = (tid: string, value: string) => update((d) => ({ ...d, selected: { ...d.selected, [tid]: value } }));
 
-  const selectable = data?.items.filter((t) => t.contactAvailable) ?? [];
+  const selectable = useMemo(() => (data?.items ?? []).filter(canSelectTarget), [data, canSelectTarget]);
   const allOnPage = selectable.length > 0 && selectable.every((t) => draft && t.id in draft.selected);
   const togglePage = () =>
     update((d) => {
@@ -104,13 +126,33 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       return { ...d, selected };
     });
 
+  async function fillSuggestedTopics() {
+    setLoadingTopics(true);
+    try {
+      const res = await getTopicIdeas(id);
+      if (res.topics.length > 0) {
+        update((d) => ({ ...d, pitchTopics: res.topics.slice(0, 3) }));
+      }
+    } catch {
+      /* user can still type topics manually */
+    }
+    setLoadingTopics(false);
+  }
+
   const verifiedDomains = useMemo(() => domains.filter((d) => d.verified).map((d) => d.domain), [domains]);
   const count = draft ? Object.keys(draft.selected).length : 0;
-  const priceErrors = draft ? Object.values(draft.selected).filter((p) => priceError(p)).length : 0;
+  const priceErrors = isPaid && draft ? Object.values(draft.selected).filter((p) => priceError(p)).length : 0;
   const exchangeUrls = draft?.exchangeUrls ?? [];
-  const exchangeErrors = draft?.exchangeOn ? exchangeUrls.filter((u) => exchangeUrlError(u, verifiedDomains)).length : 0;
-  const exchangeEmpty = Boolean(draft?.exchangeOn) && exchangeUrls.every((u) => !u.trim());
-  const blocked = count === 0 || priceErrors > 0 || exchangeErrors > 0 || exchangeEmpty;
+  const exchangeErrors = isExchange ? exchangeUrls.filter((u) => verifiedUrlError(u, verifiedDomains)).length : 0;
+  const exchangeEmpty = isExchange && exchangeUrls.every((u) => !u.trim());
+
+  const pitchTopics = draft?.pitchTopics ?? [];
+  const validTopics = pitchTopics.map((t) => t.trim()).filter((t) => t.length >= 6);
+  const freeTopicsEmpty = isFree && validTopics.length === 0;
+  const sampleUrls = draft?.sampleUrls ?? [];
+  const sampleErrors = isFree ? sampleUrls.filter((u) => verifiedUrlError(u, verifiedDomains)).length : 0;
+
+  const blocked = count === 0 || priceErrors > 0 || exchangeErrors > 0 || exchangeEmpty || freeTopicsEmpty || sampleErrors > 0;
 
   function next() {
     setTriedNext(true);
@@ -149,7 +191,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       <Link href={`/analyse/${id}`} className="back-link">← Results</Link>
       <h1 className="res-title">Choose sites to <span className="grad-text">reach out to</span></h1>
       <p className="res-sub">
-        Select the sites you want a link from. Optionally set the most you would pay for each: the site owner names the real price, and you approve it before any money moves.
+        Select the sites you want a link from. Set a max budget for paid placements, propose a peer link exchange, or pitch a free editorial guest article.
       </p>
 
       <div className="sel-toolbar glass">
@@ -157,20 +199,23 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           <input type="checkbox" checked={allOnPage} onChange={togglePage} disabled={selectable.length === 0} />
           <span>Select all on this page</span>
           {pending > 0 && <span className="muted"> · finding contacts for {pending} more…</span>}
+          {isExchange && ownRank !== null && <span className="muted"> · your site Rank {Math.round(ownRank)}</span>}
         </label>
-        <div className="seg" role="group" aria-label="Currency">
-          {(['INR', 'USD'] as Currency[]).map((c) => (
-            <button
-              key={c}
-              type="button"
-              className={draft?.currency === c ? 'on' : ''}
-              aria-pressed={draft?.currency === c}
-              onClick={() => update((d) => ({ ...d, currency: c }))}
-            >
-              {c === 'INR' ? '₹ INR' : '$ USD'}
-            </button>
-          ))}
-        </div>
+        {isPaid && (
+          <div className="seg" role="group" aria-label="Currency">
+            {(['INR', 'USD'] as Currency[]).map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={draft?.currency === c ? 'on' : ''}
+                aria-pressed={draft?.currency === c}
+                onClick={() => update((d) => ({ ...d, currency: c }))}
+              >
+                {c === 'INR' ? '₹ INR' : '$ USD'}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {!data ? (
@@ -180,29 +225,41 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           {data.items.map((t) => {
             const on = Boolean(draft && t.id in draft.selected);
             const text = draft?.selected[t.id] ?? '';
-            const pErr = on ? priceError(text) : null;
+            const pErr = on && isPaid ? priceError(text) : null;
+            const swapReason = isExchange ? exchangeIneligibleReason(t, ownRank) : null;
+            const disabled = (!t.contactAvailable || swapReason !== null) && !on;
             return (
               <article key={t.id} className={`target sel glass ${on ? 'picked' : ''}`}>
                 <label className="check" aria-label={`Include ${t.domain}`}>
-                  <input type="checkbox" checked={on} disabled={!t.contactAvailable} onChange={() => toggle(t)} />
+                  <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(t)} />
                 </label>
                 <div className="t-body">
                   <div className="t-domain">{t.domain}</div>
                   <div className="t-title" title={t.title}>{t.title}</div>
-                  <TargetInsights target={t} limit={3} />
+                  <TargetInsights target={t} limit={3} showIndustries={false} />
                   <div className="t-meta">
-                    <span className="chip">{t.categoryLabel}</span>
+                    <span className={`chip ${t.siteType === 'listicle' ? 'accent' : ''}`}>
+                      {SITE_TYPE_LABELS[t.siteType] ?? 'Blog'}
+                    </span>
                     {typeof t.metrics['rank'] === 'number' && <span className="chip">Rank {Math.round(t.metrics['rank'])}</span>}
                     {typeof t.metrics['keywordsAbove'] === 'number' && <span className="chip accent">{t.metrics['keywordsAbove']} keywords above you</span>}
                     <span className={`chip ${t.contactAvailable ? 'ok' : ''}`}>
                       <span className="dot" />
-                      {t.contactStatus === 'pending' ? 'Finding contact…' : t.contactAvailable ? 'Contact available' : 'No contact found'}
+                      {formatContactLabel(t)}
                     </span>
+                    {t.catalog?.acceptsPaid && t.catalog.paidPriceMinor !== null && (
+                      <span className="chip accent">
+                        Instant quote {t.catalog.currency === 'USD' ? '$' : '₹'}{Math.round(t.catalog.paidPriceMinor / 100)}
+                      </span>
+                    )}
+                    {t.catalog?.acceptsExchange && <span className="chip accent">Swap-friendly</span>}
+                    {t.catalog?.acceptsFree && <span className="chip accent">Open to pitches</span>}
                     {t.acceptsGuestPosts === true && <span className="chip accent">Accepts guest posts</span>}
                   </div>
                   {!t.contactAvailable && t.contactStatus !== 'pending' && <div className="hint">Can&apos;t select: no contact email found.</div>}
+                  {swapReason && <div className="hint error">{swapReason}</div>}
                 </div>
-                {on && (
+                {on && isPaid && (
                   <label className="price">
                     <span className="sr-only">Your budget for {t.domain}</span>
                     <span className="cur">{draft?.currency === 'USD' ? '$' : '₹'}</span>
@@ -234,21 +291,21 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
         <label className="check">
           <input
             type="checkbox"
-            checked={Boolean(draft?.exchangeOn)}
+            checked={isExchange}
             onChange={(e) => (e.target.checked ? setAskExchange(true) : update((d) => ({ ...d, exchangeOn: false })))}
           />
-          <span><strong>Open to link exchange</strong> <span className="muted">(optional)</span></span>
+          <span><strong>Open to link exchange</strong> <span className="muted">(peer swap, no fee)</span></span>
         </label>
-        {draft?.exchangeOn && (
+        {isExchange && (
           <div className="ex-fields">
             <p className="sub" style={{ margin: '8px 0 12px' }}>
-              Offer up to {MAX_EXCHANGE_URLS} pages from your site in return. They must be on a verified domain.
+              Offer up to {MAX_EXCHANGE_URLS} pages from your verified domain in return. Direct competitors and sites far above your Rank are excluded automatically.
             </p>
             {verifiedDomains.length === 0 && (
               <div className="hint error">You have no verified domain yet. You&apos;ll verify one on the next screen, before anything is sent.</div>
             )}
             {exchangeUrls.map((u, i) => {
-              const e = exchangeUrlError(u, verifiedDomains);
+              const e = verifiedUrlError(u, verifiedDomains);
               return (
                 <label className="field" key={i}>
                   <span className="sr-only">Exchange link {i + 1}</span>
@@ -270,6 +327,69 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
         )}
       </section>
 
+      <section className="card glass exchange" style={{ marginTop: 14 }}>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={isFree}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              update((d) => ({ ...d, freeOn: checked, ...(checked ? { exchangeOn: false } : {}) }));
+              if (checked && draft?.pitchTopics.every((t) => !t.trim())) void fillSuggestedTopics();
+            }}
+          />
+          <span><strong>Free editorial guest post</strong> <span className="muted">(pitch original article topics, no $0 price spam)</span></span>
+        </label>
+        {isFree && (
+          <div className="ex-fields">
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', margin: '8px 0 12px' }}>
+              <p className="sub" style={{ margin: 0 }}>
+                Propose 1–3 practical article headlines tailored to these publications, plus an optional writing sample on your verified domain.
+              </p>
+              <button type="button" className="btn btn-ghost" disabled={loadingTopics} onClick={() => void fillSuggestedTopics()}>
+                {loadingTopics ? 'Generating…' : 'Suggest topic ideas'}
+              </button>
+            </div>
+            {pitchTopics.map((topic, i) => (
+              <label className="field" key={`topic-${i}`}>
+                <span className="sr-only">Proposed topic {i + 1}</span>
+                <input
+                  placeholder={`Proposed article headline ${i + 1} (min 6 characters)`}
+                  value={topic}
+                  maxLength={160}
+                  onChange={(ev) => update((d) => ({ ...d, pitchTopics: d.pitchTopics.map((x, j) => (j === i ? ev.target.value : x)) }))}
+                />
+              </label>
+            ))}
+            {pitchTopics.length < 3 && (
+              <button type="button" className="btn btn-ghost" onClick={() => update((d) => ({ ...d, pitchTopics: [...d.pitchTopics, ''] }))}>
+                + Add another topic
+              </button>
+            )}
+            <p className="sub" style={{ margin: '14px 0 8px' }}>Optional writing sample on your verified domain:</p>
+            {sampleUrls.map((u, i) => {
+              const e = verifiedUrlError(u, verifiedDomains);
+              return (
+                <label className="field" key={`sample-${i}`}>
+                  <span className="sr-only">Writing sample URL {i + 1}</span>
+                  <input
+                    placeholder="https://yoursite.com/blog/sample-article"
+                    value={u}
+                    onChange={(ev) => update((d) => ({ ...d, sampleUrls: d.sampleUrls.map((x, j) => (j === i ? ev.target.value : x)) }))}
+                  />
+                  {e && <span className="hint error">{e}</span>}
+                </label>
+              );
+            })}
+            {sampleUrls.length < MAX_SAMPLE_URLS && (
+              <button type="button" className="btn btn-ghost" onClick={() => update((d) => ({ ...d, sampleUrls: [...d.sampleUrls, ''] }))}>
+                + Add another sample
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
       {askExchange && (
         <ConfirmDialog
           title="Offer a link exchange?"
@@ -277,11 +397,11 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           onCancel={() => setAskExchange(false)}
           onConfirm={() => {
             setAskExchange(false);
-            update((d) => ({ ...d, exchangeOn: true }));
+            update((d) => ({ ...d, exchangeOn: true, freeOn: false }));
           }}
         >
           <p>A link exchange means you also link to the site owner from one of your own pages, in return for their link to you. No money moves for exchange orders.</p>
-          <p>You choose which of your verified pages to offer (up to {MAX_EXCHANGE_URLS}). Nothing is sent until you confirm on the next screen.</p>
+          <p>You choose which of your verified pages to offer (up to {MAX_EXCHANGE_URLS}). Direct competitors and sites far above your Rank are filtered so your proposal stays credible.</p>
         </ConfirmDialog>
       )}
 
@@ -292,6 +412,8 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           {triedNext && count === 0 && <div className="hint error">Select at least one site.</div>}
           {triedNext && priceErrors > 0 && <div className="hint error">Fix the highlighted prices.</div>}
           {triedNext && (exchangeErrors > 0 || exchangeEmpty) && <div className="hint error">Check your link exchange URLs.</div>}
+          {triedNext && freeTopicsEmpty && <div className="hint error">Add at least one editorial topic headline (6+ characters).</div>}
+          {triedNext && sampleErrors > 0 && <div className="hint error">Writing sample URLs must be on your verified domain.</div>}
         </div>
         <button className="btn btn-primary btn-lg" onClick={next} aria-disabled={blocked && triedNext}>Next</button>
       </div>

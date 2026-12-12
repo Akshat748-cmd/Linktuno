@@ -52,6 +52,12 @@ describe.skipIf(!postgresAvailable())('Postgres integration', () => {
 
     const viaStore = await h.store.get(analysisId);
     expect(viaStore?.targets.find((t) => t.contactEmail)?.contactEmail).toMatch(/^editor@.+\.example$/);
+
+    // ADR-006: API reads (`decryptContacts: false`) never select/decrypt `contact_email_enc`, yet expose hash + mask.
+    const forApi = await h.store.get(analysisId, { decryptContacts: false });
+    expect(forApi?.targets.every((t) => t.contactEmail === null)).toBe(true);
+    const maskedTarget = forApi?.targets.find((t) => t.contactEmailHash);
+    expect(maskedTarget?.contactMask).toMatch(/^ed\*\*\*@.+\.example$/);
   });
 
   it('claim is atomic at the SQL level: 20 concurrent claimers, exactly one wins', async () => {

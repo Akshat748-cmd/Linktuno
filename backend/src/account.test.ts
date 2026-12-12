@@ -171,8 +171,10 @@ describe.each(KINDS)('GET /api/analyses/:id/targets [%s]', (kind) => {
     expect(page1.items).toHaveLength(20);
     expect(page1).toMatchObject({ page: 1, total: 40, totalPages: 2 });
     expect(page1.selectable).toBeGreaterThan(0);
-    expect(p1.body).not.toMatch(/@/);
+    expect(p1.body).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+/i);
     expect(page1.items[0]).toHaveProperty('contactStatus');
+    expect(page1.items[0]).toHaveProperty('contactMask');
+    expect(page1.items[0]).toHaveProperty('siteType');
 
     const page2 = (await owner.get(`/api/analyses/${analysisId}/targets?page=2`)).json() as { items: Array<{ id: string }> };
     expect(page2.items).toHaveLength(20);

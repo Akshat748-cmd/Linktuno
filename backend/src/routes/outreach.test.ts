@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { setup, postgresAvailable } from '../testing/harness';
 import { addReadyUser, siteFetcher, type Site } from '../testing/ready';
-import { unsubscribeSig } from '../orders/outreach';
+import { replySig, unsubscribeSig } from '../orders/outreach';
 import { signInbound } from './outreach';
 
 describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
@@ -79,5 +79,39 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     const { rows } = await (w.h.db as NonNullable<typeof w.h.db>).pool.query("select count(*)::int as n from order_messages where order_id = $1 and direction = 'in'", [id]);
     expect(rows[0].n).toBe(1);
     expect((await w.r.user.get(`/api/operator/orders/${id}/messages`)).statusCode).toBe(403);
+  });
+
+  it('1-click publisher reply card quotes the order, saves to publisher_catalog, and auto-quotes future orders instantly', async () => {
+    const w = await world();
+    const id = await place(w, 0);
+    const sig = replySig(w.h.config.HASH_SECRET, id);
+    const pub = w.h.newClient();
+
+    expect((await pub.get(`/api/outreach/reply/${id}/${'0'.repeat(32)}`)).statusCode).toBe(404);
+    const card = await pub.get(`/api/outreach/reply/${id}/${sig}`);
+    expect(card.statusCode).toBe(200);
+    expect(card.json()).toMatchObject({ orderId: id, kind: 'paid', customerDomain: 'mysite.com' });
+
+    const submit = await pub.post(`/api/outreach/reply/${id}/${sig}`, {
+      action: 'quote',
+      priceMinor: 350_000,
+      turnaroundDays: 4,
+      alsoAcceptsExchange: true,
+      notes: '1,200+ words, original examples',
+    });
+    expect(submit.statusCode).toBe(200);
+    expect(submit.json().order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
+
+    // Target list now surfaces the opted-in catalog rate
+    const targetsRes = await w.r.user.get(`/api/analyses/${w.r.analysisId}/targets?page=1`);
+    const cataloged = (targetsRes.json().items as Array<{ catalog?: { paidPriceMinor: number; acceptsExchange: boolean } }>).find((t) => t.catalog);
+    expect(cataloged?.catalog).toMatchObject({ paidPriceMinor: 350_000, acceptsExchange: true });
+
+    // A second paid order for the same publisher auto-quotes immediately from the catalog without sending another cold email!
+    const mailCountBefore = sentMail(w).length;
+    const id2 = await place(w, 0);
+    expect(sentMail(w).length).toBe(mailCountBefore);
+    const secondOrder = (await w.r.user.get(`/api/orders/${id2}`)).json();
+    expect(secondOrder.order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
   });
 });

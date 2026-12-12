@@ -116,4 +116,33 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 0 });
     expect((await w.r.user.post(`/api/orders/${id}/approve`, {})).json()).toMatchObject({ order: { status: 'held' } });
   });
+
+  it('supports free editorial guest-post pitches and enforces peer-rank/competitor gates on link exchanges', async () => {
+    const w = await world();
+    const base = { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]], targetUrl: 'https://mysite.com/landing' };
+
+    // Free editorial pitch requires at least one topic headline and verified sample URLs if provided
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'free', pitchTopics: [] })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'free', pitchTopics: ['Practical cloud IAM checklist'], sampleUrls: ['https://evil.com/post'] })).statusCode).toBe(400);
+    const freeRes = await w.r.user.post('/api/orders', {
+      ...base,
+      kind: 'free',
+      pitchTopics: ['Practical cloud IAM checklist for engineering teams'],
+      sampleUrls: ['https://mysite.com/blog/iam'],
+    });
+    expect(freeRes.statusCode).toBe(201);
+    expect(freeRes.json().orders[0]).toMatchObject({ kind: 'free', pitchTopics: ['Practical cloud IAM checklist for engineering teams'] });
+
+    // Peer-rank gate: target with Rank 80 vs ownRank 20 (gap 60 > 25) is rejected for link exchange
+    const pool = (w.h.db as NonNullable<typeof w.h.db>).pool;
+    await pool.query("update analyses set state = '{\"ownRank\": 20}'::jsonb where id = $1", [w.r.analysisId]);
+    await pool.query("update targets set metrics = '{\"rank\": 80}'::jsonb where id = $1", [w.r.contactIds[0]]);
+    const blocked = await w.r.user.post('/api/orders', {
+      ...base,
+      kind: 'exchange',
+      exchangeUrls: ['https://mysite.com/blog/a'],
+    });
+    expect(blocked.statusCode).toBe(400);
+    expect(blocked.json().error.message).toMatch(/Authority gap is too wide/);
+  });
 });

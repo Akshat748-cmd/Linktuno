@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { maskEmail } from '@linktuno/core';
+import { hashEmail } from '@linktuno/core/server';
 import type { AnalysisErrorCode, AnalysisStatusValue, AnalysisStep } from '@linktuno/shared-types';
 
 import type { TargetDetails } from '@linktuno/providers';
@@ -13,8 +15,13 @@ export interface StoredTarget {
   metrics: Record<string, number | string>;
   details?: TargetDetails;
   acceptsGuestPosts: boolean | null;
-  /** Never leaves the backend. Encrypted at rest in the Postgres implementation. */
+  /** Never leaves the backend. Encrypted at rest in Postgres; omitted (`null`) when `decryptContacts: false`. */
   contactEmail: string | null;
+  /** Masked preview (`ed***@domain.com`), safe to read in the API without decrypting `contactEmailEnc`. */
+  contactMask?: string | null;
+  /** Precomputed HMAC of `contactEmail`, so API campaign creation never needs to decrypt `contactEmailEnc`. */
+  contactEmailHash?: string | null;
+  hashKid?: number | null;
   contactSource: string | null;
   contactStatus: 'pending' | 'found' | 'none' | 'error';
 }
@@ -29,6 +36,7 @@ export interface StoredAnalysis {
   redirectedFrom: string | null;
   niche: string | null;
   category: string | null;
+  ownRank?: number | null;
   status: AnalysisStatusValue;
   step: AnalysisStep | null;
   error: { code: AnalysisErrorCode; message: string } | null;
@@ -40,6 +48,7 @@ export interface StoredAnalysis {
 export interface CachedAnalysis {
   niche: string;
   category: string;
+  ownRank?: number | null;
   targets: Omit<StoredTarget, 'id' | 'analysisId'>[];
   expiresAt: number;
 }
@@ -47,7 +56,8 @@ export interface CachedAnalysis {
 /** Persistence port. The in-memory version below is for dev/tests; Postgres implements the same interface. */
 export interface AnalysisStore {
   create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }): Promise<{ analysis: StoredAnalysis; claimToken: string }>;
-  get(id: string): Promise<StoredAnalysis | null>;
+  /** Pass `{ decryptContacts: false }` in HTTP API routes so `contact_email_enc` is only decrypted inside workers (ADR-006). */
+  get(id: string, opts?: { decryptContacts?: boolean }): Promise<StoredAnalysis | null>;
   update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>): Promise<void>;
   setTargets(id: string, targets: Omit<StoredTarget, 'id' | 'analysisId'>[]): Promise<void>;
   updateTargetContact(
@@ -96,6 +106,8 @@ export class InMemoryAnalysisStore implements AnalysisStore {
   private readonly analyses = new Map<string, StoredAnalysis>();
   private readonly cache = new Map<string, CachedAnalysis>();
 
+  constructor(private readonly hashSecret = 'dev-only-change-me-dev-only-change-me') {}
+
   async create(input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null }) {
     const claimToken = randomBytes(32).toString('base64url');
     const analysis: StoredAnalysis = {
@@ -119,8 +131,25 @@ export class InMemoryAnalysisStore implements AnalysisStore {
     return { analysis, claimToken };
   }
 
-  async get(id: string) {
-    return this.analyses.get(id) ?? null;
+  async get(id: string, opts?: { decryptContacts?: boolean }) {
+    const a = this.analyses.get(id);
+    if (!a) return null;
+    if (opts?.decryptContacts === false) {
+      return {
+        ...a,
+        targets: a.targets.map((t) => {
+          const hashed = t.contactEmail ? hashEmail(t.contactEmail, this.hashSecret) : null;
+          return {
+            ...t,
+            contactEmail: null,
+            contactMask: t.contactMask ?? maskEmail(t.contactEmail),
+            contactEmailHash: t.contactEmailHash ?? hashed?.hash ?? null,
+            hashKid: t.hashKid ?? hashed?.kid ?? null,
+          };
+        }),
+      };
+    }
+    return a;
   }
 
   async update(id: string, patch: Partial<Omit<StoredAnalysis, 'id' | 'targets'>>) {
@@ -130,7 +159,14 @@ export class InMemoryAnalysisStore implements AnalysisStore {
 
   async setTargets(id: string, targets: Omit<StoredTarget, 'id' | 'analysisId'>[]) {
     const a = this.analyses.get(id);
-    if (a) a.targets = targets.map((t) => ({ ...t, id: randomUUID(), analysisId: id }));
+    if (a) {
+      a.targets = targets.map((t) => ({
+        ...t,
+        id: randomUUID(),
+        analysisId: id,
+        contactMask: t.contactMask ?? maskEmail(t.contactEmail),
+      }));
+    }
   }
 
   async updateTargetContact(
@@ -140,7 +176,12 @@ export class InMemoryAnalysisStore implements AnalysisStore {
   ) {
     const a = this.analyses.get(analysisId);
     const t = a?.targets.find((item) => item.id === targetId);
-    if (t) Object.assign(t, patch);
+    if (t) {
+      Object.assign(t, {
+        ...patch,
+        contactMask: maskEmail(patch.contactEmail),
+      });
+    }
   }
 
   async claim(id: string, userId: string, claimTokenHash: string) {

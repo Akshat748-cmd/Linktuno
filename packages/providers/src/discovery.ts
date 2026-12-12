@@ -73,3 +73,31 @@ export function rankCandidates(rows: RankedSite[], opts: RankOptions): RankedCan
   out.sort((a, b) => b.keywordsAbove - a.keywordsAbove || b.visibility - a.visibility || a.avgPosition - b.avgPosition || a.domain.localeCompare(b.domain));
   return out.slice(0, opts.limit);
 }
+
+/**
+ * Rule-based site-type classifier (Phase A.5): identifies listicles, directories, blogs/publications,
+ * and potential direct competitors from domain + title signals before optional LLM refinement.
+ */
+export function detectSiteType(
+  domain: string,
+  title: string,
+): 'competitor' | 'blog' | 'listicle' | 'directory' | 'other' {
+  const d = domain.toLowerCase();
+  const t = title.toLowerCase();
+  if (/\b(top\s+\d+|best\s+[a-z0-9]|roundup|alternatives|compared|comparison|vs\b|reviews?\s*&\s*guides|guides\s*&\s*reviews)\b/.test(t)) {
+    return 'listicle';
+  }
+  if (/\b(directory|listings?|catalog|catalogue|index|find\s+a\s+|agencies|vendors)\b/.test(t) || /(directory|index)\./.test(d)) {
+    return 'directory';
+  }
+  if (
+    /\b(blog|journal|weekly|daily|digest|times|press|news|post|notes|magazine|stories|insights|advice|how-tos?|resource)\b/.test(t) ||
+    /(journal|review|weekly|notes|digest|press|guide|post|daily|times)/.test(d)
+  ) {
+    return 'blog';
+  }
+  if (/\b(platform|software|pricing|book\s+a\s+demo|free\s+trial|sign\s+up|solutions?\s+for)\b/.test(t)) {
+    return 'competitor';
+  }
+  return 'blog';
+}

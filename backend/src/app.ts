@@ -5,7 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import { normalizeUrl, utcDay } from '@linktuno/core';
 import { createSafeFetch, type SafeFetcher } from '@linktuno/net';
 import { PgMetricsCache } from './stores/pg-metrics-cache';
-import { createProviders, type Providers } from '@linktuno/providers';
+import { createProviders, suggestEditorialTopics, type Providers } from '@linktuno/providers';
 import {
   ClaimAnalysisRequest,
   CreateAnalysisRequest,
@@ -27,12 +27,13 @@ import { createAuth, type Auth } from './auth/create-auth';
 import type { Config } from './config';
 import { MemoryLimiter, type Limiter } from './infra/limiter';
 import { ConsoleMailer, type Mailer } from './infra/mailer';
-import { MemorySpendTracker, type SpendTracker } from './infra/spend';
+import { COST, MemorySpendTracker, type SpendTracker } from './infra/spend';
 import { registerAccountRoutes } from './routes/account';
 import { InlineSendDispatcher } from './campaigns/inline-dispatcher';
 import { SendPipeline } from './campaigns/send-pipeline';
 import { registerCampaignRoutes } from './routes/campaigns';
 import { OutreachService } from './orders/outreach';
+import { PublisherCatalogRepo } from './orders/publisher-catalog';
 import { registerOutreachRoutes } from './routes/outreach';
 import { createEmailProvider } from './infra/email-provider';
 import { registerMarketplaceRoutes } from './routes/marketplace';
@@ -42,7 +43,7 @@ import { PgLedgerRepo } from './stores/pg-ledger-repo';
 import { registerSendingRoutes, type SendDispatcher } from './routes/sending';
 import { registerAuthRoutes, resolveSessionUser } from './routes/auth';
 import { claimTokenMatches, hashClaimToken, InMemoryAnalysisStore, type AnalysisStore } from './store';
-import { toAnalysisView, toTargetView } from './views';
+import { hasTargetContact, toAnalysisView, toTargetView } from './views';
 
 export interface AppDeps {
   config: Config;
@@ -88,7 +89,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     bodyLimit: 64 * 1024,
   });
 
-  const store = deps.store ?? new InMemoryAnalysisStore();
+  const store = deps.store ?? new InMemoryAnalysisStore(config.HASH_SECRET);
   const accounts = deps.accounts ?? new InMemoryAccountStore();
   const campaigns = deps.campaigns ?? new InMemoryCampaignStore();
   const limiter = deps.limiter ?? new MemoryLimiter();
@@ -111,11 +112,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // CSRF: cookie-authenticated, state-changing requests must originate from our own web origin.
   // Applies to /api/auth/* too, on top of the library's own check (which it disables when NODE_ENV=test).
-  // Webhooks are authenticated by signature instead.
+  // Webhooks and HMAC-signed publisher opt-out/reply links are authenticated by signature instead.
   const publicOrigin = new URL(config.PUBLIC_URL).origin;
   app.addHook('onRequest', async (req, reply) => {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return;
-    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/webhooks/')) return;
+    if (
+      !req.url.startsWith('/api/') ||
+      req.url.startsWith('/api/webhooks/') ||
+      req.url.startsWith('/api/outreach/unsubscribe/') ||
+      req.url.startsWith('/api/outreach/reply/')
+    ) {
+      return;
+    }
     const origin = req.headers.origin;
     const bad = origin ? origin !== publicOrigin : Boolean(req.headers.cookie);
     if (bad) {
@@ -128,13 +136,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerAuthRoutes(app, { auth, config, limiter });
   registerAccountRoutes(app, { auth, accounts, fetcher, limiter });
   registerCampaignRoutes(app, { auth, config, store, accounts, campaigns, fetcher });
-  if (deps.db) {
+  const catalog = deps.db ? new PublisherCatalogRepo(deps.db.$client) : null;
+  if (deps.db && catalog) {
     // Marketplace (wallet, orders, operator tools) needs Postgres: money moves in database transactions.
     const pool = deps.db.$client;
     const orders = new OrderService(pool, { feeBps: config.FEE_BPS, minFee: config.MIN_FEE_MINOR });
-    const outreach = new OutreachService({ pool, orders, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
+    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
     registerMarketplaceRoutes(app, {
-      auth, config, store, accounts, orders,
+      auth, config, store, accounts, orders, providers, spend,
       ledger: new PgLedgerRepo(pool),
       linkChecker: createLinkChecker(fetcher),
       // First email goes out as soon as the order is placed; a failure is logged and the operator can retry from the queue.
@@ -235,9 +244,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.code(201).send(res);
   });
 
-  // Access = authenticated owner OR valid, unexpired claim token.
+  // Access = authenticated owner OR valid, unexpired claim token. Never decrypts contact emails (ADR-006).
   async function authorise(id: string, req: FastifyRequest) {
-    const analysis = await store.get(id);
+    const analysis = await store.get(id, { decryptContacts: false });
     if (!analysis) return { status: 404 as const };
     const sessionUser = await resolveSessionUser(req, auth);
     if (sessionUser && analysis.userId === sessionUser.id) {
@@ -252,15 +261,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const a = await authorise(req.params.id, req);
     if (a.status === 404) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     if (a.status === 403) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
+    const catalogMap = catalog ? await catalog.getMany(a.analysis.targets.map((t) => t.domain)) : undefined;
     reply.header('cache-control', 'no-store');
-    return toAnalysisView(a.analysis, providers.isMock, a.unlocked);
+    return toAnalysisView(a.analysis, providers.isMock, a.unlocked, catalogMap);
   });
 
-  // Full list for the analysis OWNER only (a claim token is not enough). Emails are never serialised.
+  // Full list for the analysis OWNER only (a claim token is not enough). Plaintext emails are never decrypted or serialised.
   app.get<{ Params: { id: string }; Querystring: { page?: string } }>('/api/analyses/:id/targets', async (req, reply) => {
     const user = await resolveSessionUser(req, auth);
     if (!user) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
-    const analysis = await store.get(req.params.id);
+    const analysis = await store.get(req.params.id, { decryptContacts: false });
     if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     if (analysis.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
     const raw = Number(req.query.page ?? 1);
@@ -268,17 +278,34 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const total = analysis.targets.length;
     const totalPages = Math.max(1, Math.ceil(total / TARGETS_PAGE_SIZE));
     const start = (raw - 1) * TARGETS_PAGE_SIZE;
+    const slice = analysis.targets.slice(start, start + TARGETS_PAGE_SIZE);
+    const catalogMap = catalog ? await catalog.getMany(slice.map((t) => t.domain)) : undefined;
     const res: TargetsPage = {
-      items: analysis.targets.slice(start, start + TARGETS_PAGE_SIZE).map(toTargetView),
+      items: slice.map((t) => toTargetView(t, catalogMap)),
       page: raw,
       pageSize: TARGETS_PAGE_SIZE,
       total,
       totalPages,
-      selectable: analysis.targets.filter((t) => t.contactEmail !== null).length,
+      selectable: analysis.targets.filter(hasTargetContact).length,
       pending: analysis.targets.filter((t) => t.contactStatus === 'pending').length,
     };
     reply.header('cache-control', 'no-store');
     return res;
+  });
+
+  app.post<{ Params: { id: string } }>('/api/analyses/:id/topic-ideas', async (req, reply) => {
+    const user = await resolveSessionUser(req, auth);
+    if (!user) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
+    const analysis = await store.get(req.params.id, { decryptContacts: false });
+    if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
+    if (analysis.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
+    if (providers.llm) await spend.add(COST.llmCall);
+    const topics = await suggestEditorialTopics(providers.llm, {
+      ownDomain: analysis.analysedDomain,
+      niche: analysis.niche ?? analysis.category ?? analysis.analysedDomain,
+      targetDomains: analysis.targets.slice(0, 8).map((t) => t.domain),
+    });
+    return { topics };
   });
 
   app.post<{ Params: { id: string } }>('/api/analyses/:id/category', async (req, reply) => {
@@ -300,7 +327,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const body = ClaimAnalysisRequest.safeParse(req.body);
     if (!body.success) return reply.code(400).send(err('BAD_REQUEST', 'A valid claim token is required.'));
 
-    const analysis = await store.get(req.params.id);
+    const analysis = await store.get(req.params.id, { decryptContacts: false });
     if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
 
     // Re-claiming your own analysis is a harmless no-op (e.g. double effect on page load).

@@ -9,16 +9,14 @@ Status date: 2026-12-11. Linktuno is a public tool launched by Appic Softwares f
 | App code, phases 1–4 (analysis, auth, claim, targets, campaigns, sending, unsubscribe, webhooks, status page) | Built; 224 tests + 1 Playwright flow pass |
 | Live demo | Vercel (web) + Render free API (jobs inline) + Neon Postgres + Upstash Redis. Analysis completes (verified 2026-12-11) |
 | Demo limits | Results are demo data (`PROVIDER_MODE=mock`); outreach is off (`EMAIL_PROVIDER=none`, `SENDING_ENABLED=false`); no emails are sent at all, verification links only appear in API logs |
-| Real data | Not built: no real site discovery, no DA/PA/Spam Score, no contact finder, no real email provider |
+| Real data | OpenSEO SERP + authority metrics (30d shared cache) + `SiteContactProvider` (ReDoS-safe `robots.txt` + MX check) + `LlmProvider` (`claude-haiku-5-5` / `gemini-2.5-flash`) wired; production outreach ESP (ADR-003) and Moz adapter pending |
 
-### Built since (not wired into the analysis pipeline yet)
-- `SiteContactProvider` (Phase B): reads a site's own contact pages (robots.txt respected, Cloudflare-protected and "[at]" addresses decoded, MX check, role-mailbox ranking). Tested; becomes the live `ContactProvider`.
-- `LlmProvider` with Claude (official SDK, `claude-opus-5-5` by default, `LLM_MODEL` to change, refusal fallbacks on) and Gemini (REST). Tasks: `extractKeywords`, `classifySites`. Model output is always validated; scraped text is fenced as untrusted data. Enabled with `LLM_PROVIDER` + key; absent = heuristics.
-- `OpenSeoClient` + `OpenSeoSerpProvider` + `rankCandidates` (drops own site and big platforms, counts keywords where a site ranks above you). Wired into the analysis pipeline: keywords (model, else heuristics) are derived only when the SERP source needs them. Select with `SERP_PROVIDER=openseo`, `CONTACT_PROVIDER=site`.
-- Phase M core (pure, tested): double-entry ledger (`ledger.ts`: top-up, hold, release, refunds, payout; idempotent; customer accounts never negative) and the order state machine (`orders.ts`: money is released only from `verified`).
-- Phase M on Postgres (migrations 0002, 0003): `ledger_*` tables (locked per-account balances, CHECK against overdrawn customers, idempotent), `orders` + `order_events`, `PgLedgerRepo`, `OrderService` (every status change + its money move in one transaction; release only after our own link check). Tested on real Postgres incl. concurrent holds/approvals.
-- Built on top (this pass): authority metrics + 30-day shared cache + quality filter (`METRICS_PROVIDER=openseo`); order/wallet API; operator API; link verification (followed link, indexable page); outreach email on behalf of the customer with per-order reply address, opt-out, cooldown and kill switch; signed inbound-reply webhook (`/api/webhooks/inbound-email`); frontend: exchange confirm popup, Review screen (industries, page to link), Orders + order detail (approve/hold), Operator queue; Playwright e2e of the whole journey.
-- Still to build for Phase A: the DataForSEO adapter, metrics provider (Moz or DataForSEO), the cache + filter + ranking step, and the pipeline/UI changes that use all of this.
+### Built and wired
+- `SiteContactProvider` (Phase B): reads a site's own contact pages (ReDoS-safe `robots.txt` respected, same-domain redirect check, Cloudflare-protected and "[at]" addresses decoded, MX check, role-mailbox ranking). Wired under `CONTACT_PROVIDER=site`.
+- `LlmProvider` with Claude (official SDK, `claude-haiku-5-5` by default for cost control, `LLM_MODEL` to change, refusal fallbacks on) and Gemini (REST). Tasks: `extractKeywords`, `classifySites`, `suggestEditorialTopics` (with XML fence escaping and `SpendTracker` accounting). Enabled with `LLM_PROVIDER` + key; absent = heuristics.
+- `OpenSeoClient` + `OpenSeoSerpProvider` + `rankCandidates` + `detectSiteType` (`blog`, `listicle`, `directory`, `competitor`), user `ownRank` profiling, and masked contact previews (`ed***@domain.com` — API reads never decrypt `contact_email_enc`, closing ADR-006).
+- Phase M core & Postgres (migrations 0002–0007): double-entry ledger (`ledger.ts`, `PgLedgerRepo`), 3-lane `orders` (`paid`, `exchange` with Peer-Rank & competitor gate, and `free` editorial guest-post pitch with topic headlines + verified sample URLs), `OrderService`, `OutreachService`, 1-Click Publisher Reply Card (`/p/:orderId/:sig`) populating `publisher_catalog` for instant future auto-quotes, industry-grouped Review screen with inline target removal, Orders + Operator queue, and `safeFetch` live-link verification.
+- Still to finalize before real-money public launch: Moz direct adapter (if chosen over OpenSEO metrics in D1), production outreach ESP (ADR-003), payment gateway top-up adapter (Razorpay/Stripe), and legal pages (D6–D7).
 
 ## 2. Product decisions already made
 
@@ -59,9 +57,9 @@ Cost control: global daily spend limit already exists; add per-user analysis lim
 3. Optional AI only to pick among addresses already on the page, never to invent one.
 4. Close the ADR-006 gap: only the send worker decrypts contact emails.
 
-### Phase C · Real sending (needs D5)
-1. Option B (recommended): "Connect Gmail/Outlook" with OAuth, send from the user's mailbox, replies land in their inbox; token storage encrypted; per-mailbox daily limits. Option A: provider with a policy that allows cold outreach plus an authenticated sending subdomain (SPF, DKIM, DMARC) and slow warm-up.
-2. Provider adapter honours the idempotency key; webhook mapping into `/api/webhooks/email` (signature scheme per provider).
+### Phase C · Real platform sending & inbound routing (D5 decided: platform domain)
+1. **Platform-domain sending (per D5):** Outreach is sent on the customer's behalf from an authenticated Linktuno sending subdomain (SPF, DKIM, DMARC) with slow warm-up, global recipient cooldowns, and a 1-click Publisher Reply Card (`/p/<orderId>/<sig>`) plus `order+<id>@...` inbound reply routing. Every publisher response populates `publisher_catalog` so repeat matches use instant catalog quotes instead of repeat cold emails. *(Gmail/Outlook user-mailbox OAuth is superseded by D5.)*
+2. Provider adapter honours the idempotency key; webhook mapping into `/api/webhooks/email` and `/api/webhooks/inbound-email` (signature scheme per provider).
 3. Live kill switch (no restart; queued rows are held, not failed); reaper asks the provider before requeueing (no duplicates).
 4. Real transactional email (verification, password reset) via SMTP, e.g. Brevo, so signup verification works on the live site.
 
