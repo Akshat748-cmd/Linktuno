@@ -1,6 +1,6 @@
 import { categoryLabel, detectCategory, detectIndustries, registrableDomain, sanitizeScraped, sameRegistrableDomain } from '@linktuno/core';
 import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
-import { SiteProfiler, classifySites, detectSiteType, extractKeywords, heuristicKeywords, isTrainingInstitute, passesQuality, type Candidate, type Providers, type SiteSummary } from '@linktuno/providers';
+import { SiteProfiler, classifySitesDetailed, detectSiteType, extractKeywords, heuristicKeywords, isTrainingInstitute, passesQuality, type Candidate, type Providers, type SiteClassification, type SiteSummary } from '@linktuno/providers';
 import type { AnalysisErrorCode } from '@linktuno/shared-types';
 import { mapLimit } from './concurrency';
 import { extractSiteSignals, looksJsOnly } from './extract';
@@ -316,23 +316,27 @@ export class AnalysisPipeline {
       }
 
       const profiled = await this.profile(await this.vet(unique, !analysis.userId), category !== 'education');
-      let llmTypes: Map<string, 'competitor' | 'blog' | 'listicle' | 'directory' | 'other'> | null = null;
+      let llmInfo: Map<string, SiteClassification> | null = null;
       if (providers.llm && profiled.length > 0) {
         try {
           await this.deps.spend?.add(Math.ceil(profiled.length / 30) * COST.llmCall);
-          llmTypes = await classifySites(
+          llmInfo = await classifySitesDetailed(
             providers.llm,
             { domain: analysis.analysedDomain, niche },
-            profiled.map((c) => ({ domain: c.domain, title: c.title, description: c.nicheLabel })),
+            profiled.map((c) => {
+              const kwHints = (c.details?.rankingKeywords ?? []).slice(0, 3).map((k) => k.keyword).join(', ');
+              return { domain: c.domain, title: c.title, description: kwHints || c.nicheLabel };
+            }),
           );
         } catch (err) {
           this.deps.log.error({ err }, 'site classification failed; using rule-based labels');
         }
       }
       const vetted = profiled.map((c) => {
-        const llmType = llmTypes?.get(c.domain.toLowerCase());
-        const siteType = llmType && llmType !== 'other' ? llmType : detectSiteType(c.domain, c.title);
-        return { ...c, details: { ...c.details, siteType } };
+        const info = llmInfo?.get(c.domain.toLowerCase());
+        const siteType = info && info.type !== 'other' ? info.type : detectSiteType(c.domain, c.title);
+        const industries = info && info.industries.length > 0 ? info.industries : c.details?.industries;
+        return { ...c, details: { ...c.details, siteType, ...(industries ? { industries } : {}) } };
       });
 
       // 4. contacts: only for the 3 shown to anonymous users; authenticated owners get all contacts immediately.

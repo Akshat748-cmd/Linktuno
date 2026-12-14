@@ -7,6 +7,8 @@ import { INDUSTRIES } from '@linktuno/core';
 import type { SafeFetcher } from '@linktuno/net';
 import { OpenSeoClient, type FetchLike } from './openseo';
 import { CachedMetricsProvider, InMemoryMetricsCache, OpenSeoMetricsProvider, type MetricsCache, type MetricsProvider } from './metrics';
+import { classifySitesDetailed, extractKeywords } from './llm-tasks';
+import { GEMINI_DEFAULT_MODEL } from './llm-gemini';
 import { SiteContactProvider } from './site-contacts';
 import { SiteProfiler } from './site-profile';
 import { heuristicKeywords } from './keywords';
@@ -28,6 +30,9 @@ export const DISCOVERY_FINGERPRINT = createHash('sha256')
       heuristicKeywords,
       parseSerpResults,
       SiteProfiler.prototype.profile,
+      classifySitesDetailed,
+      extractKeywords,
+      GEMINI_DEFAULT_MODEL,
       JSON.stringify(INDUSTRIES),
     ]
       .map(String)

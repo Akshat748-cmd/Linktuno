@@ -4,7 +4,7 @@ import { ClaudeLlmProvider, type ClaudeClientLike } from './llm-claude';
 import { createLlmProvider } from './llm-factory';
 import { GeminiLlmProvider } from './llm-gemini';
 import { LlmError, parseJsonLoose, type LlmProvider, type LlmRequest } from './llm';
-import { classifySites, escapeFence, extractKeywords, suggestEditorialTopics, type SiteSummary } from './llm-tasks';
+import { classifySites, classifySitesDetailed, escapeFence, extractKeywords, suggestEditorialTopics, type SiteSummary } from './llm-tasks';
 
 const SITE: SiteSummary = { title: 'Acme Yoga Studio', description: 'Yoga classes in Pune', headings: ['Beginner yoga', 'Prenatal yoga'], text: 'We teach yoga.' };
 
@@ -150,13 +150,24 @@ describe('classifySites', () => {
   ];
   const own = { domain: 'me.com', niche: 'yoga' };
 
-  it('applies valid labels; missing, invalid and invented entries become other / are ignored', async () => {
-    const llm = fakeLlm({ sites: [{ domain: 'A.com', type: 'blog' }, { domain: 'b.com', type: 'sell-me-pills' }, { domain: 'invented.com', type: 'directory' }, 'junk'] });
+  it('applies valid labels and validated primary industries; missing/invalid entries are ignored', async () => {
+    const llm = fakeLlm({
+      sites: [
+        { domain: 'A.com', type: 'blog', industries: ['software', 'ai', 'invented-tag', 'saas'] },
+        { domain: 'b.com', type: 'sell-me-pills', industries: ['not-real'] },
+        { domain: 'invented.com', type: 'directory', industries: ['software'] },
+        'junk',
+      ],
+    });
     const m = await classifySites(llm, own, sites);
     expect(m.get('a.com')).toBe('blog');
     expect(m.get('b.com')).toBe('other');
     expect(m.get('c.com')).toBe('other');
     expect(m.has('invented.com')).toBe(false);
+
+    const detailed = await classifySitesDetailed(llm, own, sites);
+    expect(detailed.get('a.com')).toEqual({ type: 'blog', industries: ['software', 'ai'] });
+    expect(detailed.get('b.com')).toEqual({ type: 'other', industries: [] });
   });
   it('batches large lists into several calls', async () => {
     const many = Array.from({ length: 65 }, (_, i) => ({ domain: `s${i}.com`, title: 't', description: '' }));

@@ -112,7 +112,7 @@ const EnvSchema = z.object({
   LLM_PROVIDER: z.enum(['none', 'claude', 'gemini']).default('none'),
   ANTHROPIC_API_KEY: optionalString,
   GEMINI_API_KEY: optionalString,
-  /** Overrides the adapter default (claude-opus-5-5 / gemini-2.5-flash). Cheaper Claude route: claude-haiku-5-5. */
+  /** Overrides the adapter default (claude-haiku-5-5 / gemini-3.5-flash-lite). */
   LLM_MODEL: optionalString,
 
   // Marketplace

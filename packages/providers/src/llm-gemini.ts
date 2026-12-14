@@ -9,11 +9,11 @@ export interface GeminiOptions {
   timeoutMs?: number;
 }
 
-export const GEMINI_DEFAULT_MODEL = 'gemini-2.5-flash';
+export const GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 interface GeminiResponse {
-  candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[];
+  candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   promptFeedback?: { blockReason?: string };
 }
 
@@ -54,7 +54,9 @@ export class GeminiLlmProvider implements LlmProvider {
     if (body.promptFeedback?.blockReason) throw new LlmError('REFUSED', 'The model declined this request.');
     const candidate = body.candidates?.[0];
     if (candidate?.finishReason === 'SAFETY' || candidate?.finishReason === 'PROHIBITED_CONTENT') throw new LlmError('REFUSED', 'The model declined this request.');
-    const text = (candidate?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim();
+    const parts = candidate?.content?.parts ?? [];
+    const nonThought = parts.filter((p) => !p.thought);
+    const text = (nonThought.length > 0 ? nonThought : parts).map((p) => p.text ?? '').join('').trim();
     if (!text) throw new LlmError('EMPTY', 'The model returned no text.');
     return parseJsonLoose(text);
   }
