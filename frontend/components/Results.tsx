@@ -60,7 +60,7 @@ export function Results({
           : `Here are your top ${view.competitors.length} matches. Create a free account to see the rest and start reaching out.`}
       </p>
 
-      <CheckedKeywordsBar keywords={view.checkedKeywords} />
+      <CheckedKeywordsBar keywords={view.checkedKeywords} ownRanked={view.ownKeywordsRanked} />
 
       <div className="targets">
         {view.competitors.map((t, i) => (

@@ -20,6 +20,7 @@
     "@linktuno/net": "*",
     "@linktuno/providers": "*",
     "@linktuno/shared-types": "*",
+    "@sentry/node": "^11.27.0",
     "better-auth": "^1.7.30",
     "bullmq": "^6.7.13",
     "cheerio": "^1.0.0",

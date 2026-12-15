@@ -18,7 +18,7 @@ export function formatContactLabel(t: Pick<TargetView, 'contactAvailable' | 'con
   return t.contactMask ? `${t.contactMask}${sourceLabel}` : `Contact available${sourceLabel}`;
 }
 
-export function CheckedKeywordsBar({ keywords }: { keywords?: string[] }) {
+export function CheckedKeywordsBar({ keywords, ownRanked }: { keywords?: string[]; ownRanked?: number | null }) {
   const [expanded, setExpanded] = useState(false);
   if (!keywords || keywords.length === 0) return null;
   const visible = expanded ? keywords : keywords.slice(0, 8);
@@ -34,6 +34,13 @@ export function CheckedKeywordsBar({ keywords }: { keywords?: string[] }) {
           </button>
         )}
       </div>
+      {typeof ownRanked === 'number' && (
+        <p style={{ fontSize: 12.5, margin: '0 0 8px', opacity: 0.8 }}>
+          {ownRanked === 0
+            ? `Your site did not appear in Google's top 20 for any of these ${keywords.length} searches. The sites below rank above you.`
+            : `Your site appeared in Google's top 20 for ${ownRanked} of these ${keywords.length} searches.`}
+        </p>
+      )}
       <div className="industry-row" aria-label="Google keywords checked for your site">
         {visible.map((kw) => (
           <span key={kw} className="chip">{kw}</span>

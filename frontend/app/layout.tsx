@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Aurora } from '../components/Aurora';
 import { AuthProvider } from '../components/AuthModal';
+import { Footer } from '../components/Footer';
 import { Nav } from '../components/Nav';
 import './globals.css';
 
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <AuthProvider>
           <Nav />
           <main className="page">{children}</main>
+          <Footer />
         </AuthProvider>
       </body>
     </html>

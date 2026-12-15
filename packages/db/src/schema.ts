@@ -381,6 +381,10 @@ export const orders = pgTable(
     sampleUrls: jsonb('sample_urls').notNull().default(sql`'[]'::jsonb`),
     /** Headline approved by the publisher when accepting a free editorial pitch. */
     acceptedTopic: text('accepted_topic'),
+    /** Exact anchor text the customer wants on the link (verified by our link check when set). */
+    anchorText: text('anchor_text'),
+    /** Customer's article brief or draft for the publisher (plain text). */
+    articleBrief: text('article_brief'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -431,7 +435,29 @@ export const orderMessages = pgTable(
     body: text('body').notNull().default(''),
     /** Provider message id: makes an inbound webhook retry a no-op. */
     externalId: text('external_id').unique(),
+    /** The mail provider's id for an outbound message: lets bounce/complaint webhooks find the order. */
+    providerMessageId: text('provider_message_id'),
+    hashKid: integer('hash_kid'),
     createdAt: createdAt(),
   },
-  (t) => [index('order_messages_order_idx').on(t.orderId, t.createdAt), index('order_messages_recipient_idx').on(t.recipientHash, t.createdAt)],
+  (t) => [index('order_messages_provider_msg_idx').on(t.providerMessageId), index('order_messages_order_idx').on(t.orderId, t.createdAt), index('order_messages_recipient_idx').on(t.recipientHash, t.createdAt)],
+);
+
+/** Wallet top-ups through a payment provider. A row is `succeeded` only after the provider's signed webhook (or the dev-only mock). */
+export const payments = pgTable(
+  'payments',
+  {
+    id: id(),
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    /** The provider's own id for the checkout (payment link / order). Unique per provider. */
+    providerRef: text('provider_ref'),
+    amount: bigint('amount', { mode: 'number' }).notNull(),
+    currency: currency('currency').notNull().default('INR'),
+    /** created -> succeeded | failed */
+    status: text('status').notNull().default('created'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('payments_user_idx').on(t.userId, t.createdAt), uniqueIndex('payments_provider_ref_uq').on(t.provider, t.providerRef)],
 );

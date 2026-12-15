@@ -22,6 +22,7 @@ export function Nav() {
               <span className="dot" />
               <span className="nav-email">{user.email}</span>
             </span>
+            <Link href="/dashboard" className="btn btn-ghost">Dashboard</Link>
             <Link href="/orders" className="btn btn-ghost">Orders</Link>
             {!user.emailVerified && (
               <button

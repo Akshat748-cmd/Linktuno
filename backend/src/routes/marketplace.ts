@@ -45,6 +45,14 @@ const PlaceOrders = z.object({
   pitchTopics: z.array(z.string().trim().min(6).max(160)).max(5).default([]),
   /** Optional writing samples on the customer's verified domains when `kind = 'free'`. */
   sampleUrls: z.array(z.string().url().max(2000)).max(3).default([]),
+  /** Optional: exact anchor text for the link, and a brief or draft for the publisher. Both can be edited later. */
+  anchorText: z.string().trim().max(80).optional(),
+  articleBrief: z.string().trim().max(4000).optional(),
+});
+
+const BriefBody = z.object({
+  anchorText: z.string().trim().max(80).nullable().optional(),
+  articleBrief: z.string().trim().max(4000).nullable().optional(),
 });
 
 export function toOrderView(o: Order) {
@@ -57,6 +65,8 @@ export function toOrderView(o: Order) {
     pitchTopics: o.pitchTopics,
     sampleUrls: o.sampleUrls,
     acceptedTopic: o.acceptedTopic,
+    anchorText: o.anchorText,
+    articleBrief: o.articleBrief,
     status: o.status,
     currency: o.currency,
     publisherPrice: o.publisherPrice,
@@ -95,7 +105,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     const u = await needUser(req, reply);
     if (!u) return;
     reply.header('cache-control', 'no-store');
-    return { currency: 'INR' as LedgerCurrency, available: await ledger.balance(userAvailable(u.id)), held: await ledger.balance(userHeld(u.id)), demoTopUp: config.WALLET_DEMO_TOPUP === 'true' };
+    return { currency: 'INR' as LedgerCurrency, available: await ledger.balance(userAvailable(u.id)), held: await ledger.balance(userHeld(u.id)), demoTopUp: config.WALLET_DEMO_TOPUP === 'true', checkout: config.PAYMENT_PROVIDER !== 'none', minTopUp: config.MIN_TOPUP_MINOR, maxTopUp: config.MAX_TOPUP_MINOR };
   });
 
   app.post('/api/wallet/top-up', async (req, reply) => {
@@ -178,6 +188,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         exchangeUrls: body.data.kind === 'exchange' ? body.data.exchangeUrls : [],
         pitchTopics: body.data.kind === 'free' ? body.data.pitchTopics : [],
         sampleUrls: body.data.kind === 'free' ? body.data.sampleUrls : [],
+        anchorText: body.data.anchorText ?? null,
+        articleBrief: body.data.articleBrief ?? null,
         ...(body.data.kind === 'paid' && body.data.budgets[target.id] !== undefined ? { budget: body.data.budgets[target.id] as number } : {}),
       });
       placed.push(o);
@@ -214,6 +226,20 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     try {
       return { order: toOrderView(await orders.approve(id.data, u.id)) };
+    } catch (e) {
+      return handle(reply, e);
+    }
+  });
+
+  app.patch('/api/orders/:id/brief', async (req, reply) => {
+    const u = await needUser(req, reply);
+    const id = idOf(req);
+    if (!u) return;
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    const body = BriefBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send(err('BAD_INPUT', 'Anchor text must be 80 characters or fewer and the brief 4000 or fewer.'));
+    try {
+      return { order: toOrderView(await orders.setBrief(id.data, u.id, body.data)) };
     } catch (e) {
       return handle(reply, e);
     }

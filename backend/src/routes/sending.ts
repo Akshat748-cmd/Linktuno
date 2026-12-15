@@ -29,6 +29,8 @@ export interface SendingRouteDeps {
   dispatcher: SendDispatcher;
   /** true = write outbox rows in the /send transaction (queue mode). */
   useOutbox: boolean;
+  /** Delivery feedback for mail that is not part of a campaign (marketplace order outreach). */
+  onUnmatchedEvent?: (ev: { messageId: string; type: EmailEventType }) => Promise<unknown>;
   log: { warn: (o: unknown, m?: string) => void; info: (o: unknown, m?: string) => void };
 }
 
@@ -56,7 +58,7 @@ const WebhookBody = z.object({
 });
 
 export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDeps): void {
-  const { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox, log } = deps;
+  const { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox, log, onUnmatchedEvent } = deps;
 
   app.post<{ Params: { id: string } }>('/api/campaigns/:id/send', async (req, reply) => {
     const user = await resolveSessionUser(req, auth);
@@ -139,6 +141,7 @@ export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDe
         const r = await campaigns.recordEvent({ providerEventId: ev.id, providerMessageId: ev.messageId, type: ev.type as EmailEventType, raw: ev });
         if (r.fresh) processed += 1;
         if (r.fresh && r.userId) affected.add(r.userId);
+        if (r.fresh && !r.userId && onUnmatchedEvent) await onUnmatchedEvent({ messageId: ev.messageId, type: ev.type as EmailEventType });
       }
       for (const userId of affected) await evaluateUserHealth({ campaigns, accounts, log: { ...log, error: log.warn } }, userId);
       return { ok: true, processed, duplicates: parsed.data.events.length - processed };

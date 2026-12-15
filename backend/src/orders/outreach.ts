@@ -52,6 +52,8 @@ export interface PublisherReplyView {
   pitchTopics: string[];
   sampleUrls: string[];
   acceptedTopic: string | null;
+  anchorText: string | null;
+  articleBrief: string | null;
   publisherPrice: number | null;
   catalog: PublisherCatalogEntry | null;
 }
@@ -186,8 +188,10 @@ export class OutreachService {
       },
       { idempotencyKey: `order-outreach:${order.id}` },
     );
-    await pool.query("insert into order_messages (order_id, direction, recipient_hash, subject, body, external_id) values ($1,'out',$2,$3,$4,$5) on conflict (external_id) do nothing", [order.id, hash, subject, text, `out:${order.id}`]);
-    void kid;
+    await pool.query(
+      "insert into order_messages (order_id, direction, recipient_hash, hash_kid, subject, body, external_id, provider_message_id) values ($1,'out',$2,$3,$4,$5,$6,$7) on conflict (external_id) do nothing",
+      [order.id, hash, kid, subject, text, `out:${order.id}`, messageId],
+    );
     await orders.contacted(order.id);
     return { sent: true, messageId };
   }
@@ -216,6 +220,8 @@ export class OutreachService {
       pitchTopics: order.pitchTopics,
       sampleUrls: order.sampleUrls,
       acceptedTopic: order.acceptedTopic,
+      anchorText: order.anchorText,
+      articleBrief: order.articleBrief,
       publisherPrice: order.publisherPrice,
       catalog: cat,
     };
@@ -298,6 +304,35 @@ export class OutreachService {
       acceptedTopic: chosenTopic,
       note: `topic: ${chosenTopic}`,
     });
+  }
+
+  /**
+   * Mail-provider delivery feedback for an order email. A hard bounce or complaint suppresses the address for every
+   * customer; a complaint also closes the order. Returns false when the message is not one of ours (campaign mail).
+   */
+  async recordDelivery(providerMessageId: string, type: 'delivered' | 'bounce_hard' | 'bounce_soft' | 'complaint'): Promise<boolean> {
+    const { pool, orders, campaigns } = this.d;
+    const r = await pool.query<{ order_id: string; recipient_hash: string | null; hash_kid: number | null; status: string }>(
+      "select m.order_id, m.recipient_hash, m.hash_kid, o.status from order_messages m join orders o on o.id = m.order_id where m.provider_message_id = $1 and m.direction = 'out' limit 1",
+      [providerMessageId],
+    );
+    const row = r.rows[0];
+    if (!row) return false;
+    if (type === 'delivered') return true;
+    const note =
+      type === 'complaint'
+        ? 'publisher marked our email as spam; address suppressed'
+        : type === 'bounce_hard'
+          ? 'email bounced (address invalid); address suppressed. Find another contact.'
+          : 'email soft-bounced (temporary problem)';
+    await pool.query("insert into order_events (order_id, from_status, to_status, actor, note) values ($1,$2,$2,'system',$3)", [row.order_id, row.status, note]);
+    if ((type === 'bounce_hard' || type === 'complaint') && row.recipient_hash && row.hash_kid !== null) {
+      await campaigns.suppress(row.recipient_hash, row.hash_kid, type === 'complaint' ? 'complaint' : 'hard_bounce');
+    }
+    if (type === 'complaint' && ['matched', 'contacted', 'quoted'].includes(row.status)) {
+      await orders.close(row.order_id, 'declined', 'system').catch(() => undefined);
+    }
+    return true;
   }
 
   /** Publisher clicked "opt out": suppress the address for everyone and close the order. */

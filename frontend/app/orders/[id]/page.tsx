@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { use, useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../../components/AuthModal';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
-import { approveOrder, ApiError, cancelOrder, getOrder, getWallet, type OrderEventView, type OrderView, type WalletView } from '../../../lib/api';
+import { approveOrder, ApiError, cancelOrder, getOrder, getWallet, updateOrderBrief, type OrderEventView, type OrderView, type WalletView } from '../../../lib/api';
 import { money, STATUS_LABEL } from '../../../lib/orders-ui';
 
 const CANCELLABLE = ['matched', 'contacted', 'quoted', 'held', 'published'];
@@ -18,23 +18,45 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'approve' | 'cancel' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [anchor, setAnchor] = useState('');
+  const [brief, setBrief] = useState('');
+  const [briefSaved, setBriefSaved] = useState(false);
+  const [briefLoaded, setBriefLoaded] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const [o, w] = await Promise.all([getOrder(id), getWallet()]);
       setOrder(o.order);
+      if (!briefLoaded) {
+        setAnchor(o.order.anchorText ?? '');
+        setBrief(o.order.articleBrief ?? '');
+        setBriefLoaded(true);
+      }
       setEvents(o.events);
       setWallet(w);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not load this order.');
     }
-  }, [id]);
+  }, [id, briefLoaded]);
   useEffect(() => {
     if (!user) return;
     void load();
     const t = setInterval(() => void load(), 8000);
     return () => clearInterval(t);
   }, [user, load]);
+
+  async function saveBrief() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await updateOrderBrief(id, { anchorText: anchor.trim() || null, articleBrief: brief.trim() || null });
+      setOrder(r.order);
+      setBriefSaved(true);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not save the brief.');
+    }
+    setBusy(false);
+  }
 
   async function act(kind: 'approve' | 'cancel') {
     setBusy(true);
@@ -120,6 +142,32 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
           <div className="row" style={{ justifyContent: 'flex-start', marginTop: 14 }}><button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Cancel this request</button></div>
         )}
       </section>
+
+      {['matched', 'contacted', 'quoted', 'approved', 'held'].includes(order.status) && (
+        <section className="card glass">
+          <h2>Anchor text and article brief</h2>
+          <p className="sub">The publisher sees this. If you set an anchor text, our link check also requires it on the live link. You can edit it until the post is published.</p>
+          <label className="field">
+            <span>Anchor text (optional)</span>
+            <input maxLength={80} value={anchor} onChange={(e) => { setAnchor(e.target.value); setBriefSaved(false); }} placeholder="e.g. mobile app development company" />
+          </label>
+          <label className="field">
+            <span>Brief or draft (optional)</span>
+            <textarea rows={6} maxLength={4000} value={brief} onChange={(e) => { setBrief(e.target.value); setBriefSaved(false); }} placeholder="Topic, angle, key points, or paste your draft." />
+          </label>
+          <div className="row" style={{ justifyContent: 'flex-start' }}>
+            <button className="btn" disabled={busy} onClick={() => void saveBrief()}>Save brief</button>
+            {briefSaved && <span className="muted">Saved</span>}
+          </div>
+        </section>
+      )}
+      {!['matched', 'contacted', 'quoted', 'approved', 'held'].includes(order.status) && (order.anchorText || order.articleBrief) && (
+        <section className="card glass">
+          <h2>Anchor text and article brief</h2>
+          {order.anchorText && <p>Anchor: “{order.anchorText}”</p>}
+          {order.articleBrief && <p style={{ whiteSpace: 'pre-wrap' }}>{order.articleBrief}</p>}
+        </section>
+      )}
 
       <section className="card glass">
         <h2>Timeline</h2>

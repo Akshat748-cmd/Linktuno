@@ -139,6 +139,12 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
             </>
           )}
         </dl>
+        {(card.anchorText || card.articleBrief) && (
+          <div style={{ marginTop: 12 }}>
+            {card.anchorText && <p><strong>Requested anchor text:</strong> “{card.anchorText}”</p>}
+            {card.articleBrief && (<><strong>Brief from {card.customerDomain}:</strong><p style={{ whiteSpace: 'pre-wrap' }}>{card.articleBrief}</p></>)}
+          </div>
+        )}
         {card.exchangeUrls.length > 0 && (
           <div style={{ marginTop: 12 }}>
             <strong>Pages offered to link back to {card.domain}:</strong>

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../components/AuthModal';
-import { ApiError, getWallet, listOrders, topUpWallet, type OrderView, type WalletView } from '../../lib/api';
+import { ApiError, getWallet, listOrders, startCheckout, topUpWallet, type OrderView, type WalletView } from '../../lib/api';
 import { money, STATUS_LABEL } from '../../lib/orders-ui';
 
 export default function OrdersPage() {
@@ -12,6 +12,8 @@ export default function OrdersPage() {
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [amount, setAmount] = useState('5000');
+  const [paying, setPaying] = useState(false);
+  const [paidBanner, setPaidBanner] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -23,6 +25,27 @@ export default function OrdersPage() {
       setError(e instanceof ApiError ? e.message : 'Could not load your orders.');
     }
   }, []);
+  // Back from the payment page: the wallet is credited by the provider's webhook, so poll until it shows up.
+  useEffect(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('paid')) setPaidBanner(true);
+  }, []);
+  async function pay() {
+    if (!wallet) return;
+    const minor = Number(amount) * 100;
+    if (!Number.isInteger(minor) || minor < wallet.minTopUp || minor > wallet.maxTopUp) {
+      setError(`Enter an amount between ${money(wallet.minTopUp, wallet.currency)} and ${money(wallet.maxTopUp, wallet.currency)}.`);
+      return;
+    }
+    setPaying(true);
+    setError(null);
+    try {
+      const r = await startCheckout(minor);
+      window.location.href = r.checkoutUrl;
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not start the payment.');
+      setPaying(false);
+    }
+  }
   useEffect(() => {
     if (!user) return;
     void load();
@@ -54,6 +77,13 @@ export default function OrdersPage() {
               <dt>Available</dt><dd>{money(wallet.available, wallet.currency)}</dd>
               <dt>Held for active orders</dt><dd>{money(wallet.held, wallet.currency)}</dd>
             </dl>
+            {paidBanner && <p className="hint">Payment received? Your balance updates within a minute of the bank confirming it.</p>}
+            {wallet.checkout && (
+              <div className="inline-form">
+                <input aria-label="Amount to add in rupees" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />
+                <button className="btn btn-primary" disabled={paying} onClick={() => void pay()}>{paying ? 'Opening…' : 'Add funds'}</button>
+              </div>
+            )}
             {wallet.demoTopUp && (
               <div className="inline-form">
                 <input aria-label="Demo top-up amount in rupees" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />

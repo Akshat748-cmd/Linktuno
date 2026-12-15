@@ -4,6 +4,7 @@ import { setup, postgresAvailable } from '../testing/harness';
 import { addReadyUser, siteFetcher, type Site } from '../testing/ready';
 import { replySig, unsubscribeSig } from '../orders/outreach';
 import { signInbound } from './outreach';
+import { signWebhook } from './sending';
 
 describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
   async function world(config: Record<string, string> = {}) {
@@ -51,6 +52,26 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     const id2 = await place(w); // same site, same contact address
     expect(sentMail(w).length).toBe(first);
     expect((await w.r.user.get(`/api/orders/${id2}`)).json()).toMatchObject({ order: { status: 'matched' } });
+  });
+
+  it('a hard bounce or complaint on an order email suppresses the publisher and is noted on the order', async () => {
+    const w = await world();
+    const id = await place(w);
+    const pool = w.h.db!.pool;
+    const msgId = ((await pool.query('select provider_message_id as m from order_messages where order_id = $1', [id])).rows[0] as { m: string }).m;
+    expect(msgId).toBeTruthy();
+    const hook = (events: unknown[]) => {
+      const raw = JSON.stringify({ events });
+      const ts = Math.floor(Date.now() / 1000);
+      return w.h.app.inject({ method: 'POST', url: '/api/webhooks/email', headers: { 'content-type': 'application/json', 'x-linktuno-signature': `t=${ts},v1=${signWebhook(w.h.config.WEBHOOK_SECRET, ts, raw)}` }, payload: raw });
+    };
+    expect((await hook([{ id: 'ev-1', type: 'delivered', messageId: msgId }])).statusCode).toBe(200);
+    expect((await hook([{ id: 'ev-2', type: 'bounce_hard', messageId: msgId }])).statusCode).toBe(200);
+    const detail = (await w.r.user.get(`/api/orders/${id}`)).json() as { events: { note: string | null }[] };
+    expect(detail.events.some((e) => /bounced/.test(e.note ?? ''))).toBe(true);
+    const before = sentMail(w).length;
+    await place(w); // same publisher again: suppressed, nothing sent
+    expect(sentMail(w).length).toBe(before);
   });
 
   it('publisher opt-out suppresses the address and closes the order; bad signatures are refused', async () => {

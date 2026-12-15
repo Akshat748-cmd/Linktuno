@@ -16,11 +16,11 @@ function sameTarget(href: string, base: string, target: URL): boolean {
 
 /**
  * Our own proof that a placement is real: the publisher's live page must contain a plain (followed) link to the
- * customer's URL, and the page itself must be indexable. nofollow / sponsored / ugc links and noindex pages do not count.
+ * customer's URL (with the requested anchor text, when one was set), and the page itself must be indexable. nofollow / sponsored / ugc links and noindex pages do not count.
  * The page is fetched through the SSRF-safe fetcher; any error means "not verified".
  */
 export function createLinkChecker(fetcher: SafeFetcher): LinkChecker {
-  return async (liveUrl, targetUrl) => {
+  return async (liveUrl, targetUrl, anchorText) => {
     let target: URL;
     try {
       target = new URL(targetUrl);
@@ -32,11 +32,14 @@ export function createLinkChecker(fetcher: SafeFetcher): LinkChecker {
     const $ = cheerio.load(res.text());
     const robots = ($('meta[name="robots"]').attr('content') ?? '').toLowerCase();
     if (robots.includes('noindex')) return false;
+    const wantAnchor = anchorText?.trim().toLowerCase().replace(/\s+/g, ' ');
     let found = false;
     $('a[href]').each((_, el) => {
       const rel = ($(el).attr('rel') ?? '').toLowerCase().split(/\s+/);
       if (rel.includes('nofollow') || rel.includes('sponsored') || rel.includes('ugc')) return;
-      if (sameTarget($(el).attr('href') ?? '', res.finalUrl, target)) found = true;
+      if (!sameTarget($(el).attr('href') ?? '', res.finalUrl, target)) return;
+      if (wantAnchor && !$(el).text().toLowerCase().replace(/\s+/g, ' ').includes(wantAnchor)) return;
+      found = true;
     });
     return found;
   };

@@ -77,6 +77,30 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     expect(((await other.get('/api/orders')).json() as { orders: unknown[] }).orders).toHaveLength(0);
   });
 
+  it('dashboard lists only the signed-in user own analyses', async () => {
+    const w = await world();
+    const mine = (await w.r.user.get('/api/analyses')).json() as { analyses: { id: string; targetCount: number }[] };
+    expect(mine.analyses.map((a) => a.id)).toContain(w.r.analysisId);
+    expect(mine.analyses[0]!.targetCount).toBeGreaterThan(0);
+    expect((await w.ops.get('/api/analyses')).json()).toMatchObject({ analyses: [] });
+  });
+
+  it('anchor text and brief: editable before publication, enforced by the link check, locked afterwards', async () => {
+    const w = await world();
+    await w.r.user.post('/api/wallet/top-up', { amount: 2_000_000 });
+    const id = await place(w);
+    const saved = await w.r.user.patch(`/api/orders/${id}/brief`, { anchorText: 'great tool', articleBrief: 'Write about our tool.' });
+    expect(saved.json()).toMatchObject({ order: { anchorText: 'great tool', articleBrief: 'Write about our tool.' } });
+    expect((await w.r.user.patch(`/api/orders/${id}/brief`, { anchorText: 'x'.repeat(81) })).statusCode).toBe(400);
+    await w.ops.post(`/api/operator/orders/${id}/contacted`, {});
+    await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 500_000 });
+    await w.r.user.post(`/api/orders/${id}/approve`, {});
+    await w.ops.post(`/api/operator/orders/${id}/published`, { liveUrl: 'https://pub.example/post' });
+    expect((await w.r.user.patch(`/api/orders/${id}/brief`, { anchorText: 'changed' })).statusCode).toBe(409);
+    // The publisher page's link text is "great tool", so the anchor check passes.
+    expect((await w.ops.post(`/api/operator/orders/${id}/verify`, {})).json()).toMatchObject({ order: { status: 'released' } });
+  });
+
   it('a link that is not on the publisher page is not paid out', async () => {
     const w = await world();
     await w.r.user.post('/api/wallet/top-up', { amount: 2_000_000 });

@@ -194,7 +194,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
         Select the sites you want a link from. Set a max budget for paid placements, propose a peer link exchange, or pitch a free editorial guest article.
       </p>
 
-      <CheckedKeywordsBar keywords={analysis?.checkedKeywords} />
+      <CheckedKeywordsBar keywords={analysis?.checkedKeywords} ownRanked={analysis?.ownKeywordsRanked} />
 
       <div className="sel-toolbar glass">
         <label className="check">

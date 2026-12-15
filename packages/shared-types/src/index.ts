@@ -143,6 +143,8 @@ export interface AnalysisView {
   ownRank: number | null;
   /** Google search phrases checked during competitor/publisher discovery. */
   checkedKeywords?: string[];
+  /** How many of the checked keywords the user's own site appeared on in Google's top results (null when unknown). */
+  ownKeywordsRanked?: number | null;
   needsCategory: boolean;
   error: { code: AnalysisErrorCode; message: string } | null;
   competitors: TargetView[];

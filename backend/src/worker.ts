@@ -6,11 +6,13 @@ import { SendPipeline } from './campaigns/send-pipeline';
 import { createEmailProvider } from './infra/email-provider';
 import { resolveCachePolicy } from './app';
 import { loadConfig } from './config';
+import { initMonitoring } from './infra/monitoring';
 import { createFetcher, createInfra } from './infra/bootstrap';
 import { createQueues } from './queue/queues';
 import { startWorkers } from './queue/worker';
 
 const config = loadConfig();
+initMonitoring(config, 'worker');
 const log = pino({ level: config.LOG_LEVEL, name: 'worker' });
 
 if (!config.REDIS_URL || !config.DATABASE_URL) {

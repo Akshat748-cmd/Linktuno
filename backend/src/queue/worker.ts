@@ -1,4 +1,5 @@
 import { Worker, type Job } from 'bullmq';
+import { captureError } from '../infra/monitoring';
 import type { Db } from '@linktuno/db';
 import type { SafeFetcher } from '@linktuno/net';
 import type { AccountStore } from '../account-store';
@@ -104,8 +105,14 @@ export async function startWorkers(deps: WorkerDeps): Promise<RunningWorkers> {
     : null;
 
   for (const w of [analysis, contacts, maintenance, ...(send ? [send] : [])]) {
-    w.on('error', (err) => log.error({ err, queue: w.name }, 'worker error'));
-    w.on('failed', (job, err) => log.error({ err, queue: w.name, jobId: job?.id, attemptsMade: job?.attemptsMade }, 'job failed'));
+    w.on('error', (err) => {
+      log.error({ err, queue: w.name }, 'worker error');
+      captureError(err, { queue: w.name });
+    });
+    w.on('failed', (job, err) => {
+      log.error({ err, queue: w.name, jobId: job?.id, attemptsMade: job?.attemptsMade }, 'job failed');
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) captureError(err, { queue: w.name, job: job.name });
+    });
   }
 
   // Recurring jobs are upserted by id, so every worker instance can register them without creating duplicates.

@@ -26,6 +26,8 @@ export interface Order {
   pitchTopics: string[];
   sampleUrls: string[];
   acceptedTopic: string | null;
+  anchorText: string | null;
+  articleBrief: string | null;
 }
 
 export class OrderError extends Error {
@@ -41,6 +43,7 @@ interface Row {
   id: string; user_id: string; domain: string; analysis_id: string | null; kind: string; status: OrderStatus; currency: LedgerCurrency;
   publisher_price: string | null; fee: string | null; total: string | null; live_url: string | null; target_url: string | null; budget: string | null; exchange_urls: unknown;
   pitch_topics?: unknown; sample_urls?: unknown; accepted_topic?: string | null;
+  anchor_text?: string | null; article_brief?: string | null;
 }
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((u): u is string => typeof u === 'string') : []);
 const toOrder = (r: Row): Order => ({
@@ -54,10 +57,12 @@ const toOrder = (r: Row): Order => ({
   pitchTopics: strList(r.pitch_topics),
   sampleUrls: strList(r.sample_urls),
   acceptedTopic: r.accepted_topic ?? null,
+  anchorText: r.anchor_text ?? null,
+  articleBrief: r.article_brief ?? null,
 });
 
 /** Called by `verifyAndRelease`: true only if our own check sees the link live on the publisher's page. */
-export type LinkChecker = (liveUrl: string, targetUrl: string) => Promise<boolean>;
+export type LinkChecker = (liveUrl: string, targetUrl: string, anchorText?: string | null) => Promise<boolean>;
 
 /**
  * The only place that changes an order's status. Every change: locks the order row, checks the state machine,
@@ -84,11 +89,13 @@ export class OrderService {
     exchangeUrls?: string[];
     pitchTopics?: string[];
     sampleUrls?: string[];
+    anchorText?: string | null;
+    articleBrief?: string | null;
   }): Promise<Order> {
     const domain = a.domain.trim().toLowerCase();
     if (!domain) throw new OrderError('BAD_INPUT', 'domain is required');
     const r = await this.pool.query<Row>(
-      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls, pitch_topics, sample_urls) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb) returning *',
+      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls, pitch_topics, sample_urls, anchor_text, article_brief) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12) returning *',
       [
         a.userId,
         domain,
@@ -100,6 +107,8 @@ export class OrderService {
         JSON.stringify(a.exchangeUrls ?? []),
         JSON.stringify(a.pitchTopics ?? []),
         JSON.stringify(a.sampleUrls ?? []),
+        a.anchorText?.trim() || null,
+        a.articleBrief?.trim() || null,
       ],
     );
     const order = toOrder(r.rows[0] as Row);
@@ -129,6 +138,18 @@ export class OrderService {
   async events(orderId: string): Promise<{ from: OrderStatus | null; to: OrderStatus; actor: string; note: string | null; at: string }[]> {
     const r = await this.pool.query('select from_status, to_status, actor, note, created_at from order_events where order_id = $1 order by created_at, id', [orderId]);
     return r.rows.map((e) => ({ from: e.from_status, to: e.to_status, actor: e.actor, note: e.note, at: new Date(e.created_at).toISOString() }));
+  }
+
+  /** The customer edits anchor text and article brief until the publisher has published (the live page is then fixed). */
+  async setBrief(orderId: string, userId: string, brief: { anchorText?: string | null; articleBrief?: string | null }): Promise<Order> {
+    const o = await this.get(orderId, userId);
+    if (!['matched', 'contacted', 'quoted', 'approved', 'held'].includes(o.status)) {
+      throw new OrderError('BAD_TRANSITION', `The brief can no longer be changed (order is ${o.status}).`);
+    }
+    const anchor = brief.anchorText === undefined ? o.anchorText : brief.anchorText?.trim() || null;
+    const text = brief.articleBrief === undefined ? o.articleBrief : brief.articleBrief?.trim() || null;
+    const r = await this.pool.query<Row>('update orders set anchor_text = $2, article_brief = $3, updated_at = now() where id = $1 returning *', [orderId, anchor, text]);
+    return toOrder(r.rows[0] as Row);
   }
 
   /** Idempotent: outreach may already have marked it (the operator can also mark it after contacting the publisher by hand). */
@@ -206,7 +227,7 @@ export class OrderService {
     if (!o.liveUrl || !o.targetUrl) throw new OrderError('BAD_INPUT', 'Order needs liveUrl and targetUrl');
     let ok = false;
     try {
-      ok = await check(o.liveUrl, o.targetUrl);
+      ok = await check(o.liveUrl, o.targetUrl, o.anchorText);
     } catch {
       ok = false;
     }

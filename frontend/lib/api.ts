@@ -58,6 +58,17 @@ export const createAnalysis = (url: string, captchaToken?: string, fresh?: boole
     body: JSON.stringify({ url, captchaToken, ...(fresh ? { fresh: true } : {}) }),
   });
 
+export interface AnalysisSummaryView {
+  id: string;
+  analysedDomain: string;
+  niche: string | null;
+  category: string | null;
+  status: string;
+  createdAt: string;
+  targetCount: number;
+}
+export const listMyAnalyses = () => request<{ analyses: AnalysisSummaryView[] }>('/api/analyses');
+
 export const getAnalysis = (id: string, token?: string | null) => request<AnalysisView>(`/api/analyses/${id}`, {}, token);
 
 export const setCategory = (id: string, token: string | null, category: string) =>
@@ -153,11 +164,13 @@ export interface OrderView {
   pitchTopics: string[];
   sampleUrls: string[];
   acceptedTopic: string | null;
+  anchorText: string | null;
+  articleBrief: string | null;
   liveUrl: string | null;
   targetUrl: string | null;
 }
 export interface OrderEventView { from: OrderStatus | null; to: OrderStatus; actor: string; note: string | null; at: string }
-export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean }
+export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean; checkout: boolean; minTopUp: number; maxTopUp: number }
 export interface OrderMessageView { direction: 'in' | 'out'; from?: string | null; subject: string; body: string; at: string }
 
 export interface PublisherReplyCardView {
@@ -172,6 +185,8 @@ export interface PublisherReplyCardView {
   pitchTopics: string[];
   sampleUrls: string[];
   acceptedTopic: string | null;
+  anchorText: string | null;
+  articleBrief: string | null;
   publisherPrice: number | null;
 }
 
@@ -180,6 +195,9 @@ export const getTopicIdeas = (analysisId: string) =>
 
 export const getWallet = () => request<WalletView>('/api/wallet');
 export const topUpWallet = (amount: number) => request<{ available: number }>('/api/wallet/top-up', json({ amount }));
+export const startCheckout = (amount: number) => request<{ paymentId: string; checkoutUrl: string }>('/api/wallet/checkout', json({ amount }));
+export const getPayment = (id: string) => request<{ id: string; status: 'created' | 'succeeded' | 'failed'; amount: number; currency: 'INR' | 'USD'; provider: string }>(`/api/payments/${id}`);
+export const mockCompletePayment = (id: string) => request<{ status: string }>(`/api/payments/${id}/mock-complete`, json({}));
 export const placeOrders = (body: {
   analysisId: string;
   targetIds: string[];
@@ -189,10 +207,14 @@ export const placeOrders = (body: {
   exchangeUrls: string[];
   pitchTopics?: string[];
   sampleUrls?: string[];
+  anchorText?: string;
+  articleBrief?: string;
 }) => request<{ orders: OrderView[] }>('/api/orders', json(body));
 export const listOrders = () => request<{ orders: OrderView[] }>('/api/orders');
 export const getOrder = (id: string) => request<{ order: OrderView; events: OrderEventView[] }>(`/api/orders/${id}`);
 export const approveOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/approve`, json({}));
+export const updateOrderBrief = (id: string, brief: { anchorText: string | null; articleBrief: string | null }) =>
+  request<{ order: OrderView }>(`/api/orders/${id}/brief`, { method: 'PATCH', body: JSON.stringify(brief) });
 export const cancelOrder = (id: string) => request<{ order: OrderView }>(`/api/orders/${id}/cancel`, json({}));
 
 export const getPublisherReplyCard = (orderId: string, sig: string) =>

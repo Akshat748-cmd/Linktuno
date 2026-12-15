@@ -38,7 +38,12 @@ import { registerOutreachRoutes } from './routes/outreach';
 import { createEmailProvider } from './infra/email-provider';
 import { registerMarketplaceRoutes } from './routes/marketplace';
 import { OrderService } from './orders/order-service';
+import type { EmailEventType } from './campaign-store';
+import { captureError } from './infra/monitoring';
 import { createLinkChecker } from './orders/link-check';
+import { createPaymentProvider } from './payments';
+import { PaymentService } from './payments/service';
+import { registerPaymentRoutes } from './routes/payments';
 import { PgLedgerRepo } from './stores/pg-ledger-repo';
 import { registerSendingRoutes, type SendDispatcher } from './routes/sending';
 import { registerAuthRoutes, resolveSessionUser } from './routes/auth';
@@ -161,9 +166,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   });
 
+  // Report server errors (5xx) to monitoring; the response itself is unchanged. No bodies or headers are attached.
+  app.addHook('onError', async (req, _reply, error) => {
+    if ((error.statusCode ?? 500) >= 500) captureError(error, { route: req.routeOptions?.url, method: req.method });
+  });
+
   registerAuthRoutes(app, { auth, config, limiter });
   registerAccountRoutes(app, { auth, accounts, fetcher, limiter });
   registerCampaignRoutes(app, { auth, config, store, accounts, campaigns, fetcher });
+  let onUnmatchedEvent: ((ev: { messageId: string; type: EmailEventType }) => Promise<unknown>) | undefined;
   const catalog = deps.db ? new PublisherCatalogRepo(deps.db.$client) : null;
   if (deps.db && catalog) {
     // Marketplace (wallet, orders, operator tools) needs Postgres: money moves in database transactions.
@@ -184,6 +195,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       }),
     });
     registerOutreachRoutes(app, { auth, config, outreach });
+    onUnmatchedEvent = (ev) => outreach.recordDelivery(ev.messageId, ev.type);
+    const paymentProvider = createPaymentProvider(config);
+    if (paymentProvider) registerPaymentRoutes(app, { auth, config, payments: new PaymentService(pool, new PgLedgerRepo(pool), paymentProvider, config.PUBLIC_URL) });
   }
 
   const sendMode = deps.sendMode ?? 'inline';
@@ -193,7 +207,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       new SendPipeline({ campaigns, analyses: store, accounts, email: createEmailProvider(config, providers), config, log: app.log }),
       app.log,
     );
-  registerSendingRoutes(app, { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox: sendMode === 'outbox', log: app.log });
+  registerSendingRoutes(app, { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox: sendMode === 'outbox', ...(onUnmatchedEvent ? { onUnmatchedEvent } : {}), log: app.log });
   // RFC 8058 one-click unsubscribe is POSTed by mail providers as a form body.
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body));
 
@@ -271,6 +285,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
     const res: CreateAnalysisResponse = { analysisId: analysis.id, claimToken };
     return reply.code(201).send(res);
+  });
+
+  // Dashboard: the signed-in user's own analyses (summaries only: no targets, no contact data).
+  app.get('/api/analyses', async (req, reply) => {
+    const user = await resolveSessionUser(req, auth);
+    if (!user) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
+    const items = await store.listByUser(user.id, 50);
+    reply.header('cache-control', 'no-store');
+    return {
+      analyses: items.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() })),
+    };
   });
 
   // Access = authenticated owner OR valid, unexpired claim token. Never decrypts contact emails (ADR-006).

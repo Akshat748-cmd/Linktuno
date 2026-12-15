@@ -40,6 +40,14 @@ Status date: 2026-12-11. Linktuno is a public tool launched by Appic Softwares f
 
 ## 4. Phases
 
+### Built since (Dec 2026)
+- **Dashboard** (`/dashboard`, `GET /api/analyses`): the user's past analyses and order counts.
+- **Anchor text and article brief**: set at order time or edited until publication (`PATCH /api/orders/:id/brief`), shown to the publisher on the quote page, and enforced by our link check when an anchor is set. Migration 0008.
+- **Payments**: provider interface (`backend/src/payments`) with a dev-only mock checkout and a Razorpay Payment Links adapter. Wallet credit happens only from the signed webhook `POST /api/webhooks/payments` (amount and reference must match; idempotent). Migration 0009. Needs the company's Razorpay keys (`PAYMENT_PROVIDER=razorpay`, `RAZORPAY_*`); the adapter has unit tests with a fake HTTP layer and must be confirmed once in Razorpay test mode.
+- **Email feedback for order mail**: provider message ids are stored (migration 0010), so a hard bounce or complaint reported to `/api/webhooks/email` suppresses the publisher for everyone and is noted on the order. Production sending works through any SMTP provider (`EMAIL_PROVIDER=smtp`); a vendor-specific webhook translator (SES/SNS, Postmark, ...) is added once the provider is chosen.
+- **Legal pages**: `/terms`, `/privacy`, `/refunds` plus a footer. Draft text with [placeholders]; needs the company's legal review.
+- **Error monitoring**: optional Sentry (`SENTRY_DSN`) in the API and worker; 5xx and final job failures only, no request bodies. The separate worker is already described at the end of `render.yaml`.
+
 ### Phase A · Real target discovery (needs D1–D4 and vendor keys)
 Goal: the list the user sees is real.
 1. **DataForSEO adapter** (`SerpProvider`): the user's ranked keywords (or keywords from the site content if it ranks for none), Google top 10 for each, collect domains ranking above the user, count "above you on N keywords", average position.

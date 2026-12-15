@@ -130,6 +130,17 @@ const EnvSchema = z.object({
   /** DEMO ONLY: lets a user credit their own wallet without paying. Refused in production. */
   WALLET_DEMO_TOPUP: z.enum(['true', 'false']).default('false'),
 
+  /** Wallet top-ups: none = off, mock = dev checkout page (refused in production), razorpay = real. */
+  PAYMENT_PROVIDER: z.enum(['none', 'mock', 'razorpay']).default('none'),
+  RAZORPAY_KEY_ID: optionalString,
+  RAZORPAY_KEY_SECRET: optionalString,
+  RAZORPAY_WEBHOOK_SECRET: optionalString,
+  MIN_TOPUP_MINOR: z.coerce.number().int().min(100).default(10_000),
+  MAX_TOPUP_MINOR: z.coerce.number().int().min(100).default(10_000_000),
+
+  /** Optional error monitoring (Sentry). Unset = off. */
+  SENTRY_DSN: optionalString,
+
   BOT_CONTACT_URL: z.string().url().default('https://linktuno.example/bot'),
   TURNSTILE_SECRET: optionalString,
 });
@@ -149,6 +160,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.WEBHOOK_SECRET === DEV_WEBHOOK_SECRET) problems.push('WEBHOOK_SECRET must be set');
     if (cfg.EMAIL_PROVIDER === 'mock') problems.push('EMAIL_PROVIDER=mock cannot send real mail; configure a real provider (or none with SENDING_ENABLED=false)');
     if (cfg.EMAIL_PROVIDER === 'none' && cfg.SENDING_ENABLED === 'true') problems.push('EMAIL_PROVIDER=none requires SENDING_ENABLED=false');
+    if (cfg.PAYMENT_PROVIDER === 'mock') problems.push('PAYMENT_PROVIDER=mock must not be used in production');
+    if (cfg.PAYMENT_PROVIDER === 'razorpay' && !(cfg.RAZORPAY_KEY_ID && cfg.RAZORPAY_KEY_SECRET && cfg.RAZORPAY_WEBHOOK_SECRET)) {
+      problems.push('PAYMENT_PROVIDER=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');
+    }
     if (!cfg.DATABASE_URL) problems.push('DATABASE_URL is required');
     if (!cfg.REDIS_URL) problems.push('REDIS_URL is required');
     if (cfg.GLOBAL_DAILY_SPEND_LIMIT <= 0) problems.push('GLOBAL_DAILY_SPEND_LIMIT must be > 0');

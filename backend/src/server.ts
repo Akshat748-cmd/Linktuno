@@ -2,12 +2,14 @@ import { hostname } from 'node:os';
 import { sql } from 'drizzle-orm';
 import { buildApp, resolveCachePolicy } from './app';
 import { loadConfig } from './config';
+import { initMonitoring } from './infra/monitoring';
 import { createFetcher, createInfra, usesQueue } from './infra/bootstrap';
 import { SmtpMailer } from './infra/mailer';
 import { createQueues, type Queues } from './queue/queues';
 import { QueueRunner } from './queue/queue-runner';
 
 const config = loadConfig();
+initMonitoring(config, 'api');
 const { handle, store, accounts, campaigns, redis, limiter, spend } = await createInfra(config, { migrate: process.env['AUTO_MIGRATE'] === 'true' }); // prod runs `npm run migrate` as a release step
 
 const queued = usesQueue(config);

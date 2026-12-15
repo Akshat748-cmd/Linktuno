@@ -5,12 +5,13 @@ import { hashEmail } from '@linktuno/core/server';
 import { schema, type Db } from '@linktuno/db';
 import type { EnvelopeCipher } from '../infra/keys';
 import type { AnalysisErrorCode, AnalysisStatusValue, AnalysisStep } from '@linktuno/shared-types';
-import { and, asc, count, eq, gt, gte, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, isNull, lt, lte, sql } from 'drizzle-orm';
 import {
   CLAIM_TTL_MS,
   hashClaimToken,
   UNCLAIMED_RETENTION_MS,
   type AnalysisStore,
+  type AnalysisSummary,
   type CachedAnalysis,
   type PurgeResult,
   type StoredAnalysis,
@@ -169,6 +170,26 @@ export class PgAnalysisStore implements AnalysisStore {
       .where(and(eq(analyses.id, id), eq(analyses.status, 'needs_category')))
       .returning({ id: analyses.id });
     return res.length === 1;
+  }
+
+  async listByUser(userId: string, limit = 50): Promise<AnalysisSummary[]> {
+    const rows = await this.db
+      .select({
+        id: analyses.id,
+        analysedDomain: analyses.analysedDomain,
+        niche: analyses.niche,
+        category: analyses.category,
+        status: analyses.status,
+        createdAt: analyses.createdAt,
+        targetCount: count(targets.id),
+      })
+      .from(analyses)
+      .leftJoin(targets, eq(targets.analysisId, analyses.id))
+      .where(eq(analyses.userId, userId))
+      .groupBy(analyses.id)
+      .orderBy(desc(analyses.createdAt))
+      .limit(limit);
+    return rows.map((r) => ({ ...r, status: r.status as AnalysisStatusValue }));
   }
 
   async countCreatedSince(userId: string, since: Date) {

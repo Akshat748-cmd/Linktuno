@@ -59,7 +59,19 @@ export interface CachedAnalysis {
 }
 
 /** Persistence port. The in-memory version below is for dev/tests; Postgres implements the same interface. */
+export interface AnalysisSummary {
+  id: string;
+  analysedDomain: string;
+  niche: string | null;
+  category: string | null;
+  status: AnalysisStatusValue;
+  createdAt: Date;
+  targetCount: number;
+}
+
 export interface AnalysisStore {
+  /** The user's own analyses, newest first (dashboard). Never includes contact data. */
+  listByUser(userId: string, limit?: number): Promise<AnalysisSummary[]>;
   create(
     input: Pick<StoredAnalysis, 'inputUrl' | 'analysedDomain' | 'ipHash'> & { userId?: string | null; fresh?: boolean },
   ): Promise<{ analysis: StoredAnalysis; claimToken: string }>;
@@ -211,6 +223,22 @@ export class InMemoryAnalysisStore implements AnalysisStore {
     a.category = category;
     a.status = 'running';
     return true;
+  }
+
+  async listByUser(userId: string, limit = 50): Promise<AnalysisSummary[]> {
+    return [...this.analyses.values()]
+      .filter((a) => a.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit)
+      .map((a) => ({
+        id: a.id,
+        analysedDomain: a.analysedDomain,
+        niche: a.niche,
+        category: a.category,
+        status: a.status,
+        createdAt: a.createdAt,
+        targetCount: a.targets.length,
+      }));
   }
 
   async countCreatedSince(userId: string, since: Date) {

@@ -26,4 +26,12 @@ describe('link checker', () => {
   it('a nofollow link next to a normal one still passes', async () => {
     expect(await check(page('<a rel="nofollow" href="https://mine.com/page">a</a><a href="https://mine.com/page">b</a>'))).toBe(true);
   });
+
+  it('when an anchor text is required, only a link with that text counts', async () => {
+    const withAnchor = (body: string, anchor: string) =>
+      createLinkChecker(fakeFetcher({ status: 200, body }))('https://pub.com/post', 'https://mine.com/page', anchor);
+    expect(await withAnchor(page('<a href="https://mine.com/page">Best  Mobile App tool</a>'), 'mobile app')).toBe(true);
+    expect(await withAnchor(page('<a href="https://mine.com/page">click here</a>'), 'mobile app')).toBe(false);
+    expect(await withAnchor(page('<a href="https://mine.com/page">click here</a>'), '')).toBe(true);
+  });
 });

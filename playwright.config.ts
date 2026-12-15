@@ -15,6 +15,11 @@ const env = {
   QUEUE_PREFIX: 'lt-e2e',
   AUTO_MIGRATE: 'true',
   PROVIDER_MODE: 'mock',
+  // Pin every provider so a developer's local .env (live OpenSEO, site contacts, Gemini...) can never leak into e2e.
+  SERP_PROVIDER: 'mock',
+  CONTACT_PROVIDER: 'mock',
+  METRICS_PROVIDER: 'none',
+  LLM_PROVIDER: 'none',
   STEP_DELAY_MS: '0',
   FETCH_FIXTURES: 'true',
   EMAIL_PROVIDER: 'smtp',
