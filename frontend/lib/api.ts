@@ -86,9 +86,38 @@ interface AuthResult {
   user: UserView;
 }
 
+/** The page the user is on, as a same-site relative path. Email links send them back here instead of the home page. */
+export function currentPath(): string {
+  if (typeof window === 'undefined') return '/';
+  const p = window.location.pathname + window.location.search;
+  return p.startsWith('/') && !p.startsWith('//') && !p.startsWith('/reset-password') ? p : '/';
+}
+
+const RESET_RETURN_KEY = 'linktuno:after-reset';
+const RESET_RETURN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+/** Remember where a password reset was requested from; the reset page may open in another tab, so this lives in localStorage. */
+export function rememberResetReturn(): void {
+  try {
+    localStorage.setItem(RESET_RETURN_KEY, JSON.stringify({ path: currentPath(), at: Date.now() }));
+  } catch {
+    /* storage unavailable: the reset page falls back to the home page */
+  }
+}
+export function takeResetReturn(): string {
+  try {
+    const raw = localStorage.getItem(RESET_RETURN_KEY);
+    localStorage.removeItem(RESET_RETURN_KEY);
+    const v = raw ? (JSON.parse(raw) as { path?: unknown; at?: unknown }) : null;
+    if (v && typeof v.path === 'string' && typeof v.at === 'number' && Date.now() - v.at < RESET_RETURN_MAX_AGE_MS && v.path.startsWith('/') && !v.path.startsWith('//')) return v.path;
+  } catch {
+    /* ignore */
+  }
+  return '/';
+}
+
 export const signup = async (email: string, password: string): Promise<AuthResult> => {
   const name = email.split('@')[0] || 'User';
-  await request('/api/auth/sign-up/email', json({ email, password, name, callbackURL: '/' }));
+  await request('/api/auth/sign-up/email', json({ email, password, name, callbackURL: currentPath() }));
   return getMe().then((r) => ({ user: r.user as UserView }));
 };
 
@@ -99,19 +128,21 @@ export const login = async (email: string, password: string): Promise<AuthResult
 
 export const logout = () => request<unknown>('/api/auth/sign-out', json({}));
 
-export const requestPasswordReset = (email: string) =>
-  request<unknown>('/api/auth/request-password-reset', json({ email, redirectTo: '/reset-password' }));
+export const requestPasswordReset = (email: string) => {
+  rememberResetReturn();
+  return request<unknown>('/api/auth/request-password-reset', json({ email, redirectTo: '/reset-password' }));
+};
 
 export const resetPassword = (newPassword: string, token: string) =>
   request<unknown>('/api/auth/reset-password', json({ newPassword, token }));
 
 export const resendVerification = (email: string) =>
-  request<unknown>('/api/auth/send-verification-email', json({ email, callbackURL: '/' }));
+  request<unknown>('/api/auth/send-verification-email', json({ email, callbackURL: currentPath() }));
 
 export const getProviders = () => request<{ google: boolean }>('/api/auth/providers');
 
 export const startGoogle = async () => {
-  const res = await request<{ url?: string }>('/api/auth/sign-in/social', json({ provider: 'google', callbackURL: '/' }));
+  const res = await request<{ url?: string }>('/api/auth/sign-in/social', json({ provider: 'google', callbackURL: currentPath() }));
   if (res.url) window.location.assign(res.url);
 };
 
@@ -188,7 +219,14 @@ export interface PublisherReplyCardView {
   anchorText: string | null;
   articleBrief: string | null;
   publisherPrice: number | null;
+  /** True when payout details are already saved for this site (null when payouts are not enabled). */
+  payoutOnFile?: boolean | null;
 }
+
+export type PayoutDetailsBody =
+  | { method: 'bank'; accountHolder: string; bankName: string; accountNumber: string; routingCode: string; country: string }
+  | { method: 'paypal'; paypalEmail: string };
+export interface PayableView { domain: string; currency: 'INR' | 'USD'; owed: number; details: PayoutDetailsBody | null }
 
 export const getTopicIdeas = (analysisId: string) =>
   request<{ topics: string[] }>(`/api/analyses/${analysisId}/topic-ideas`, json({}));
@@ -226,3 +264,9 @@ export const opListOrders = (status?: OrderStatus) => request<{ orders: OrderVie
 export const opMessages = (id: string) => request<{ messages: OrderMessageView[] }>(`/api/operator/orders/${id}/messages`);
 export const opAction = (id: string, action: 'contacted' | 'quote' | 'published' | 'verify' | 'decline' | 'refund', body: unknown = {}) =>
   request<{ order: OrderView }>(`/api/operator/orders/${id}/${action}`, json(body));
+
+export const savePublisherPayout = (orderId: string, sig: string, body: PayoutDetailsBody) =>
+  request<{ ok: true }>(`/api/outreach/payout/${encodeURIComponent(orderId)}/${encodeURIComponent(sig)}`, json(body));
+export const opPayables = () => request<{ payables: PayableView[] }>('/api/operator/payouts');
+export const opMarkPaid = (body: { domain: string; amount: number; reference: string }) =>
+  request<{ ok: true; applied: boolean }>('/api/operator/payouts/paid', json(body));

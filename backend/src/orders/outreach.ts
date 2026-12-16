@@ -36,8 +36,10 @@ export function orderIdFromAddress(addr: string): string | null {
 
 type OutreachConfig = Pick<Config, 'PUBLIC_URL' | 'SENDING_DOMAIN' | 'SENDING_ENABLED' | 'RECIPIENT_COOLDOWN_DAYS' | 'HASH_SECRET' | 'WEBHOOK_SECRET'> & {
   INBOUND_DOMAIN?: string | undefined;
+  DEV_OUTREACH_TO?: string | undefined;
   PLATFORM_NAME: string;
   PLATFORM_ADDRESS: string;
+  SUPPORT_EMAIL?: string | undefined;
 };
 
 export interface PublisherReplyView {
@@ -174,13 +176,14 @@ export class OutreachService {
       '',
       '--',
       `${config.PLATFORM_NAME} · ${config.PLATFORM_ADDRESS}`,
+      ...(config.SUPPORT_EMAIL ? [`Questions about this email? ${config.SUPPORT_EMAIL}`] : []),
       `Not interested? Opt out here and we will not contact you again: ${unsubUrl}`,
     ].join('\n');
     const inbound = config.INBOUND_DOMAIN ?? config.SENDING_DOMAIN;
 
     const { messageId } = await email.send(
       {
-        to: target.contactEmail,
+        to: config.DEV_OUTREACH_TO ?? target.contactEmail,
         replyTo: `order+${order.id}@${inbound}`,
         subject,
         text,

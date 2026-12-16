@@ -152,9 +152,22 @@ describe.each(KINDS)('claim and tenant isolation [%s]', (kind) => {
 
     const view = (await a.get(`/api/analyses/${analysisId}`)).json();
     expect(view.unlocked).toBe(true);
-    expect(view.competitors.length).toBe(view.totalFound);
+    expect(view.competitors.length + (view.lockedCount ?? 0)).toBe(view.totalFound);
     expect(view.totalFound).toBeGreaterThan(3);
     expect(JSON.stringify(view)).not.toMatch(/[a-z0-9._%+-]+@[a-z0-9.-]+/i);
+  });
+
+  it('free plan sees only FREE_SITE_LIMIT sites, the rest is locked and cannot be ordered', async () => {
+    const h = await setup(kind, { config: { FREE_SITE_LIMIT: '4' } });
+    const a = await h.signup('free@example.com');
+    const created = await h.create(a, 'mysite.com');
+    const view = await h.waitFor(a, created.analysisId, (v) => v.status === 'done');
+    expect(view.competitors.length).toBe(4);
+    expect(view.lockedCount).toBe(view.totalFound - 4);
+    expect(view.lockedCount).toBeGreaterThan(0);
+    const page = (await a.get(`/api/analyses/${created.analysisId}/targets?page=1`)).json();
+    expect(page.total).toBe(4);
+    expect(page.lockedCount).toBe(view.lockedCount);
   });
 
   it('after claim, hidden targets get their contacts looked up', async () => {
@@ -210,7 +223,7 @@ describe.each(KINDS)('claim and tenant isolation [%s]', (kind) => {
     expect(claimToken).toBeTruthy();
     const view = await h.waitFor(u, analysisId, (v) => v.status === 'done');
     expect(view.unlocked).toBe(true);
-    expect(view.competitors.length).toBe(view.totalFound);
+    expect(view.competitors.length + (view.lockedCount ?? 0)).toBe(view.totalFound);
     const stored = await h.store.get(analysisId);
     expect(stored?.claimTokenHash).toBeNull();
   });

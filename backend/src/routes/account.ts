@@ -99,7 +99,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       const msg =
         result === 'unreachable'
           ? "We couldn't reach that website. Check the domain and try again."
-          : 'We could not find the verification token on your site. Add the meta tag or file, then check again.';
+          : 'We could not find the verification yet. Add the DNS record, meta tag or file, then check again. DNS changes can take a few minutes; a meta tag or file is checked instantly.';
       return reply.code(422).send(err(result === 'unreachable' ? 'UNREACHABLE' : 'TOKEN_NOT_FOUND', msg));
     }
     return { verified: true, domain: updated ? toDomainView(updated) : toDomainView(domain) };

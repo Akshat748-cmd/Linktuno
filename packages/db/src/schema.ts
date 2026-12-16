@@ -49,6 +49,8 @@ export const users = pgTable('users', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
   // product fields (spec: users table)
+  /** 'free' | 'pro'. Pro sees the full site list; set by ops until self-serve billing exists. */
+  plan: text('plan').notNull().default('free'),
   senderName: text('sender_name'),
   senderAddress: text('sender_address'),
   /** Ops kill switch, checked by the send worker before every email. */
@@ -403,6 +405,15 @@ export const publisherCatalog = pgTable('publisher_catalog', {
   turnaroundDays: integer('turnaround_days'),
   notes: text('notes'),
   optedInAt: timestamp('opted_in_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAt(),
+});
+
+/** Where to send a publisher's money (manual payouts). Details are encrypted; only the operator payout screen reads them. */
+export const publisherPayoutDetails = pgTable('publisher_payout_details', {
+  domain: text('domain').primaryKey(),
+  method: text('method').notNull(),
+  detailsEnc: bytea('details_enc').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: updatedAt(),
 });
 

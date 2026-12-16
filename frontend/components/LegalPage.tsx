@@ -1,14 +1,14 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 
-/** Shared shell for the policy pages. The banner stays until the company's lawyer has approved the text. */
-export function LegalPage({ title, updated, children }: { title: string; updated: string; children: ReactNode }) {
+/** Shared shell for the policy pages. The note shows while the text still has [bracketed] placeholders; pass draft={false} once they are filled in. */
+export function LegalPage({ title, updated, children, draft = true }: { title: string; updated: string; children: ReactNode; draft?: boolean }) {
   return (
     <div className="col wide">
       <Link href="/" className="back-link">← Home</Link>
       <h1 className="res-title">{title}</h1>
       <p className="res-sub">Last updated {updated}</p>
-      <div className="hint" role="note">Draft for legal review. The company name, address and governing-law details marked in [brackets] must be filled in before launch.</div>
+      {draft && <div className="hint" role="note">Details in [brackets] are filled in by the company before launch and the text is reviewed by its legal adviser.</div>}
       <section className="card glass legal">{children}</section>
     </div>
   );

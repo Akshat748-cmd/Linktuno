@@ -136,6 +136,23 @@ export class AnalysisPipeline {
    * returns junk, built-in heuristics are used so an analysis never fails because of the model.
    * On a resumed analysis the page is not in memory, so it is fetched again (cheap, same safe fetcher).
    */
+  /**
+   * Drops search phrases that are really the user's own brand (e.g. "appic softwares" for appicsoftwares.com): the site
+   * always ranks #1 for them, so they say nothing about the niche. Keeps the list as is if nothing else would remain.
+   */
+  static withoutBrand(keywords: string[], ownDomain?: string): string[] {
+    const reg = ownDomain ? (registrableDomain(ownDomain) ?? ownDomain) : '';
+    const label = reg.split('.')[0]?.toLowerCase().replace(/[^a-z0-9]/g, '') ?? '';
+    if (label.length < 4) return keywords;
+    const isBrand = (kw: string) => {
+      const compact = kw.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (compact.length >= 5 && (compact.includes(label) || label.includes(compact))) return true;
+      return kw.toLowerCase().split(/\s+/).some((w) => w.length >= 4 && label.startsWith(w));
+    };
+    const kept = keywords.filter((k) => !isBrand(k));
+    return kept.length > 0 ? kept : keywords;
+  }
+
   private async keywordsFor(url: string, known: SiteSummary | null, niche: string, ownDomain?: string): Promise<string[]> {
     const { providers, fetcher, keywordCount = 15 } = this.deps;
     let site = known;
@@ -151,12 +168,12 @@ export class AnalysisPipeline {
     if (providers.llm) {
       try {
         await this.deps.spend?.add(COST.llmCall);
-        return (await extractKeywords(providers.llm, site, { max: keywordCount })).keywords;
+        return AnalysisPipeline.withoutBrand((await extractKeywords(providers.llm, site, { max: keywordCount })).keywords, ownDomain);
       } catch (err) {
         this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
       }
     }
-    const h = heuristicKeywords(site, keywordCount, ownDomain);
+    const h = AnalysisPipeline.withoutBrand(heuristicKeywords(site, keywordCount, ownDomain), ownDomain);
     return h.length > 0 ? h : [niche.toLowerCase()];
   }
 

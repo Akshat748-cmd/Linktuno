@@ -1,3 +1,4 @@
+import { setTxtResolver } from '../domains/dns';
 import type { SafeFetcher } from '@linktuno/net';
 import type { AnalysisView } from '@linktuno/shared-types';
 import { createDb, type DbHandle } from '@linktuno/db';
@@ -141,6 +142,7 @@ export interface SetupOptions {
 
 /** Builds a fully wired app on either in-memory stores or REAL Postgres (+ Redis when reachable). */
 export async function setup(kind: BackendKind, opts: SetupOptions = {}): Promise<Harness> {
+  setTxtResolver(null); // tests never query real DNS
   const config = testConfig(opts.config);
   const mailer = new MemoryMailer();
 
@@ -153,7 +155,7 @@ export async function setup(kind: BackendKind, opts: SetupOptions = {}): Promise
     if (!url) throw new Error('Postgres not available');
     handle = createDb(url, { max: 5 });
     await handle.pool.query(
-      'truncate table users, analyses, domain_cache, rate_limits, verifications, outbox, email_events, suppression_list, publisher_catalog, ledger_transactions, ledger_balances cascade',
+      'truncate table users, analyses, domain_cache, rate_limits, verifications, outbox, email_events, suppression_list, publisher_catalog, publisher_payout_details, ledger_transactions, ledger_balances cascade',
     );
     accounts = new PgAccountStore(handle.db);
     campaigns = new PgCampaignStore(handle.db);

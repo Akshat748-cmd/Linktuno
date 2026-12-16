@@ -71,6 +71,12 @@ const EnvSchema = z.object({
   // Email (transactional: verification + password reset). Empty SMTP_URL = log links to the console.
   SMTP_URL: optionalString,
   MAIL_FROM: z.string().default('Linktuno <no-reply@linktuno.example>'),
+  /** Sender of the outreach emails sent to publishers. Unset = MAIL_FROM. Use a separate, authenticated domain in production. */
+  OUTREACH_FROM: optionalString,
+  /** DEV ONLY: send every publisher outreach email to this address instead (e.g. a test inbox in Mailpit). Refused in production. */
+  DEV_OUTREACH_TO: optionalString,
+  /** Where customers and publishers reach a person. Shown in outreach email footers. */
+  SUPPORT_EMAIL: z.string().default('support@linktuno.example'),
 
   // Google OAuth (button is shown only when both are set)
   GOOGLE_CLIENT_ID: optionalString,
@@ -121,8 +127,10 @@ const EnvSchema = z.object({
   /** Shown in every outreach email (who is writing, and a postal address, as the law requires). */
   PLATFORM_NAME: z.string().default('Linktuno'),
   PLATFORM_ADDRESS: z.string().default('Appic Softwares, India'),
-  /** Fee on top of the publisher's price, in basis points (1500 = 15 %). */
-  FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(1500),
+  /** Fee on top of the publisher's price, in basis points (2000 = 20 %). */
+  /** Sites a signed-in free account can see/order per analysis (paid plans see all). */
+  FREE_SITE_LIMIT: z.coerce.number().int().min(1).max(1000).default(12),
+  FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(2000),
   /** Minimum fee for a paid placement, minor units (20000 = INR 200.00). */
   MIN_FEE_MINOR: z.coerce.number().int().min(0).default(20_000),
   /** Comma-separated emails that may use the operator endpoints (quotes, publishing, verification). */
@@ -149,6 +157,7 @@ export type Config = z.infer<typeof EnvSchema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const cfg = EnvSchema.parse(env);
+  if (cfg.NODE_ENV === 'production' && cfg.DEV_OUTREACH_TO) throw new Error('DEV_OUTREACH_TO must not be set in production');
   if (cfg.NODE_ENV === 'production') {
     const problems: string[] = [];
     if (cfg.HASH_SECRET === DEV_HASH_SECRET) problems.push('HASH_SECRET must be set');

@@ -7,9 +7,13 @@ export function hasTargetContact(t: Pick<StoredTarget, 'contactEmail' | 'contact
   return Boolean(t.contactEmail !== null || t.contactEmailHash || t.contactMask);
 }
 
+/** Anonymous previews show only this many ranking keywords per site. */
+export const ANON_KEYWORD_LIMIT = 2;
+
 export function toTargetView(
   t: StoredTarget,
   catalogByDomain?: ReadonlyMap<string, PublisherCatalogHint>,
+  keywordLimit?: number,
 ): TargetView {
   // Deliberately NOT spreading `t`: plaintext contactEmail must never be serialised.
   const catalog = catalogByDomain?.get(t.domain.toLowerCase()) ?? null;
@@ -22,7 +26,8 @@ export function toTargetView(
     categoryLabel: categoryLabel(t.category),
     siteType: t.details?.siteType ?? detectSiteType(t.domain, t.title),
     metrics: t.metrics,
-    rankingKeywords: t.details?.rankingKeywords ?? [],
+    rankingKeywords: keywordLimit === undefined ? (t.details?.rankingKeywords ?? []) : (t.details?.rankingKeywords ?? []).slice(0, keywordLimit),
+    rankingKeywordsTotal: (t.details?.rankingKeywords ?? []).length,
     industries: (t.details?.industries ?? []).map((id) => ({ id, label: industryLabel(id) })),
     acceptsGuestPosts: t.acceptsGuestPosts,
     contactAvailable: hasTargetContact(t),
@@ -58,8 +63,9 @@ export function toAnalysisView(
   demoData: boolean,
   unlocked = false,
   catalogByDomain?: ReadonlyMap<string, PublisherCatalogHint>,
+  siteLimit = Infinity,
 ): AnalysisView {
-  const visible = unlocked ? a.targets : a.targets.slice(0, ANON_TARGET_LIMIT);
+  const visible = unlocked ? a.targets.slice(0, siteLimit) : a.targets.slice(0, ANON_TARGET_LIMIT);
   return {
     id: a.id,
     status: a.status,
@@ -75,8 +81,9 @@ export function toAnalysisView(
     ownKeywordsRanked: countOwnRanked(a),
     needsCategory: a.status === 'needs_category',
     error: a.error,
-    competitors: visible.map((t) => toTargetView(t, catalogByDomain)),
+    competitors: visible.map((t) => toTargetView(t, catalogByDomain, unlocked ? undefined : ANON_KEYWORD_LIMIT)),
     totalFound: a.targets.length,
+    ...(unlocked ? { lockedCount: Math.max(0, a.targets.length - visible.length) } : {}),
     unlocked,
     demoData,
   };

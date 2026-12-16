@@ -160,7 +160,7 @@ describe.each(KINDS)('domains [%s]', (kind) => {
 
 describe.each(KINDS)('GET /api/analyses/:id/targets [%s]', (kind) => {
   it('is owner-only, paginated at 20, and never exposes emails', async () => {
-    const h = await setup(kind);
+    const h = await setup(kind, { config: { FREE_SITE_LIMIT: '1000' } });
     const owner = await h.signup('o@example.com');
     const { analysisId } = await h.create(owner, 'mysite.com');
     await h.waitFor(owner, analysisId, (v) => v.status === 'done');

@@ -131,5 +131,31 @@ test('managed marketplace: request quotes → quote → approve (hold) → publi
   await expect(page.getByText('Complete').first()).toBeVisible();
   await page.goto('/orders');
   await expect(page.getByText('Held for active orders').locator('xpath=following-sibling::dd[1]')).toContainText('0.00');
+
+  // 9. Publisher payouts (manual): every publisher adds bank details from their own reply link; operator then records the payout
+  const links: string[] = [];
+  for (const m of (await mails()).filter((x) => /enquiry/i.test(x.Subject))) {
+    const l = (await text(m.ID)).Text.match(/https?:\/\/\S+\/p\/\S+/);
+    if (l) links.push(l[0]);
+  }
+  expect(links.length).toBe(picked);
+  for (const l of links) {
+    const pub = await browser.newPage();
+    await pub.goto(l);
+    await pub.getByLabel('Account holder name').fill('E2E Publisher');
+    await pub.getByLabel('Bank name').fill('Test Bank');
+    await pub.getByLabel('Account number').fill('123456789012');
+    await pub.getByLabel(/IFSC/).fill('TEST0001234');
+    await pub.getByLabel('Country').fill('India');
+    await pub.getByRole('button', { name: 'Save payout details' }).click();
+    await expect(pub.getByText(/Payout details/).first()).toBeVisible();
+    await pub.close();
+  }
+  await ops.goto('/operator');
+  const payRow = ops.locator('.o-row', { hasText: /E2E Publisher|Test Bank/ }).first();
+  await expect(payRow).toBeVisible();
+  await payRow.getByPlaceholder(/transaction reference/i).fill('UTR-E2E-0001');
+  await payRow.getByRole('button', { name: 'Mark paid' }).click();
+  await expect(ops.getByRole('status').last()).toContainText('Recorded payout');
   await opsCtx.close();
 });

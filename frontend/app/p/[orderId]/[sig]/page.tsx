@@ -5,9 +5,72 @@ import { Alert, Check } from '../../../../components/Icons';
 import {
   ApiError,
   getPublisherReplyCard,
+  savePublisherPayout,
   submitPublisherReplyCard,
   type PublisherReplyCardView,
 } from '../../../../lib/api';
+
+function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; onFile: boolean }) {
+  const [saved, setSaved] = useState(onFile);
+  const [method, setMethod] = useState<'bank' | 'paypal'>('bank');
+  const [f, setF] = useState({ accountHolder: '', bankName: '', accountNumber: '', routingCode: '', country: '', paypalEmail: '' });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((p) => ({ ...p, [k]: e.target.value }));
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await savePublisherPayout(
+        orderId,
+        sig,
+        method === 'bank'
+          ? { method, accountHolder: f.accountHolder, bankName: f.bankName, accountNumber: f.accountNumber, routingCode: f.routingCode, country: f.country }
+          : { method, paypalEmail: f.paypalEmail },
+      );
+      setSaved(true);
+    } catch (x) {
+      setErr(x instanceof ApiError ? x.message : 'Could not save your details.');
+    }
+    setBusy(false);
+  }
+
+  if (saved) {
+    return (
+      <section className="card glass" style={{ marginTop: 16 }}>
+        <h2>Payout details</h2>
+        <p className="sub">Your payout details are saved. To change them, contact support.</p>
+      </section>
+    );
+  }
+  return (
+    <section className="card glass" style={{ marginTop: 16 }}>
+      <h2>Where should we send your payment?</h2>
+      <p className="sub">Add your bank or PayPal details once. They are stored encrypted and used only to pay you after a link is verified live.</p>
+      <form onSubmit={save}>
+        <div className="seg" role="group" aria-label="Payout method" style={{ marginBottom: 12 }}>
+          <button type="button" className={method === 'bank' ? 'on' : ''} aria-pressed={method === 'bank'} onClick={() => setMethod('bank')}>Bank account</button>
+          <button type="button" className={method === 'paypal' ? 'on' : ''} aria-pressed={method === 'paypal'} onClick={() => setMethod('paypal')}>PayPal</button>
+        </div>
+        {method === 'bank' ? (
+          <>
+            <label className="field"><span>Account holder name</span><input required value={f.accountHolder} onChange={set('accountHolder')} /></label>
+            <label className="field"><span>Bank name</span><input required value={f.bankName} onChange={set('bankName')} /></label>
+            <label className="field"><span>Account number</span><input required inputMode="numeric" value={f.accountNumber} onChange={set('accountNumber')} /></label>
+            <label className="field"><span>IFSC or SWIFT/BIC code</span><input required value={f.routingCode} onChange={set('routingCode')} /></label>
+            <label className="field"><span>Country</span><input required value={f.country} onChange={set('country')} /></label>
+          </>
+        ) : (
+          <label className="field"><span>PayPal email</span><input required type="email" value={f.paypalEmail} onChange={set('paypalEmail')} /></label>
+        )}
+        {err && <div className="hint error" role="alert" style={{ margin: '10px 0' }}>{err}</div>}
+        <button className="btn btn-primary" disabled={busy}>Save payout details</button>
+      </form>
+    </section>
+  );
+}
 
 export default function PublisherReplyPage({ params }: { params: Promise<{ orderId: string; sig: string }> }) {
   const { orderId, sig } = use(params);
@@ -101,6 +164,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
           <h2>Response recorded</h2>
           <p className="sub">{doneMessage}</p>
         </section>
+        {card.payoutOnFile !== null && card.payoutOnFile !== undefined && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile} />}
       </div>
     );
   }
@@ -338,6 +402,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
           </div>
         </>
       )}
+      {card.payoutOnFile !== null && card.payoutOnFile !== undefined && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile} />}
     </div>
   );
 }

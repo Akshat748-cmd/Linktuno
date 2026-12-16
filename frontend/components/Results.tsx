@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useAuthModal } from './AuthModal';
 import { Lock, Refresh } from './Icons';
 import { TargetCard } from './TargetCard';
+import { UpgradeCard } from './UpgradeCard';
 import { CheckedKeywordsBar } from './TargetInsights';
 
 export function Results({
@@ -67,6 +68,10 @@ export function Results({
           <TargetCard key={t.id} target={t} index={i} />
         ))}
       </div>
+
+      {view.unlocked && (view.lockedCount ?? 0) > 0 && (
+        <UpgradeCard locked={view.lockedCount ?? 0} shown={view.competitors.length} />
+      )}
 
       {view.unlocked && (
         <div className="row" style={{ marginTop: 22 }}>

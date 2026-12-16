@@ -104,6 +104,18 @@ describe.each(KINDS)('auth [%s]', (kind) => {
     expect(tampered.statusCode).toBeGreaterThanOrEqual(300);
   });
 
+  it('resend-verification sends the user back to the page they were on, not the home page', async () => {
+    const h = await setup(kind);
+    const c = await h.signup('back@example.com');
+    const target = '/analyse/abc-123/review';
+    expect((await c.post('/api/auth/send-verification-email', { email: 'back@example.com', callbackURL: target })).statusCode).toBe(200);
+    const link = extractFirstUrl(h.mailer.last()?.text ?? '') as string;
+    const verify = await c.get(pathOf(link));
+    expect(verify.statusCode).toBe(302);
+    expect(String(verify.headers['location'])).toContain(target);
+    expect((await c.get('/api/auth/me')).json().user.emailVerified).toBe(true);
+  });
+
   it('resets a password via emailed link, revokes old sessions, and the link is single-use', async () => {
     const h = await setup(kind);
     const old = await h.signup('reset@example.com', 'old-password-1');

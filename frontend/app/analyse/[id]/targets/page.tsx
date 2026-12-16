@@ -8,6 +8,7 @@ import { use, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
 import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { Alert } from '../../../../components/Icons';
+import { UpgradeCard } from '../../../../components/UpgradeCard';
 import { CheckedKeywordsBar, formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
 import { ApiError, getAnalysis, getTargets, getTopicIdeas, listDomains } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
@@ -142,6 +143,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const verifiedDomains = useMemo(() => domains.filter((d) => d.verified).map((d) => d.domain), [domains]);
   const count = draft ? Object.keys(draft.selected).length : 0;
   const priceErrors = isPaid && draft ? Object.values(draft.selected).filter((p) => priceError(p)).length : 0;
+  const noBudgetCount = isPaid && draft ? Object.values(draft.selected).filter((p) => p.trim() === '').length : 0;
   const exchangeUrls = draft?.exchangeUrls ?? [];
   const exchangeErrors = isExchange ? exchangeUrls.filter((u) => verifiedUrlError(u, verifiedDomains)).length : 0;
   const exchangeEmpty = isExchange && exchangeUrls.every((u) => !u.trim());
@@ -267,7 +269,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
                     <span className="cur">{draft?.currency === 'USD' ? '$' : '₹'}</span>
                     <input
                       inputMode="decimal"
-                      placeholder="Max budget"
+                      placeholder="Max budget (optional)"
                       value={text}
                       aria-invalid={pErr ? true : undefined}
                       onChange={(e) => setPrice(t.id, e.target.value)}
@@ -287,6 +289,10 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           <span>Page {data.page} of {data.totalPages}</span>
           <button className="btn btn-ghost" disabled={page >= data.totalPages} onClick={() => setPage((p) => p + 1)}>Next →</button>
         </nav>
+      )}
+
+      {data && (data.lockedCount ?? 0) > 0 && (!data.totalPages || page >= data.totalPages) && (
+        <UpgradeCard locked={data.lockedCount ?? 0} shown={data.total} />
       )}
 
       <section className="card glass exchange">
@@ -413,6 +419,9 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           {data && <span className="muted"> of {data.selectable} with contacts</span>}
           {triedNext && count === 0 && <div className="hint error">Select at least one site.</div>}
           {triedNext && priceErrors > 0 && <div className="hint error">Fix the highlighted prices.</div>}
+          {isPaid && count > 0 && noBudgetCount > 0 && priceErrors === 0 && (
+            <div className="hint">{noBudgetCount} selected {noBudgetCount === 1 ? 'site has' : 'sites have'} no max budget. The site owner will quote their own price, and nothing is charged until you approve it.</div>
+          )}
           {triedNext && (exchangeErrors > 0 || exchangeEmpty) && <div className="hint error">Check your link exchange URLs.</div>}
           {triedNext && freeTopicsEmpty && <div className="hint error">Add at least one editorial topic headline (6+ characters).</div>}
           {triedNext && sampleErrors > 0 && <div className="hint error">Writing sample URLs must be on your verified domain.</div>}

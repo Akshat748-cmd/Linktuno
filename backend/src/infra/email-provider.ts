@@ -37,11 +37,11 @@ export class DisabledEmailProvider implements EmailProvider {
 }
 
 /** EMAIL_PROVIDER: smtp => SMTP_URL, none => disabled, mock => the providers package's recording sender. */
-export function createEmailProvider(config: Pick<Config, 'EMAIL_PROVIDER' | 'SMTP_URL' | 'MAIL_FROM'>, providers: Providers): EmailProvider {
+export function createEmailProvider(config: Pick<Config, 'EMAIL_PROVIDER' | 'SMTP_URL' | 'MAIL_FROM' | 'OUTREACH_FROM'>, providers: Providers): EmailProvider {
   if (config.EMAIL_PROVIDER === 'none') return new DisabledEmailProvider();
   if (config.EMAIL_PROVIDER === 'smtp') {
     if (!config.SMTP_URL) throw new Error('EMAIL_PROVIDER=smtp needs SMTP_URL');
-    return new SmtpEmailProvider(config.SMTP_URL, config.MAIL_FROM);
+    return new SmtpEmailProvider(config.SMTP_URL, config.OUTREACH_FROM ?? config.MAIL_FROM);
   }
   return providers.email;
 }

@@ -65,6 +65,7 @@ export function TargetInsights({
 }) {
   const [all, setAll] = useState(false);
   const kws = target.rankingKeywords;
+  const hiddenKw = Math.max(0, (target.rankingKeywordsTotal ?? kws.length) - kws.length);
   const shown = all ? kws : kws.slice(0, limit);
   const industries = showIndustries ? target.industries : [];
   if (kws.length === 0 && industries.length === 0) return null;
@@ -87,6 +88,9 @@ export function TargetInsights({
               </li>
             );
           })}
+          {hiddenKw > 0 && (
+            <li className="muted kw-more">Sign up free to see all {kws.length + hiddenKw} keywords</li>
+          )}
           {kws.length > limit && (
             <li><button type="button" className="linklike" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show all ${kws.length} keywords`}</button></li>
           )}

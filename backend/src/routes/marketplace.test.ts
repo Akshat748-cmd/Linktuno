@@ -35,16 +35,16 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     const id = await place(w);
     expect((await w.ops.post(`/api/operator/orders/${id}/contacted`, {})).statusCode).toBe(200);
     const q = await w.ops.post(`/api/operator/orders/${id}/quote`, { price: 1_000_000 });
-    expect(q.json()).toMatchObject({ order: { status: 'quoted', publisherPrice: 1_000_000, fee: 150_000, total: 1_150_000 } });
+    expect(q.json()).toMatchObject({ order: { status: 'quoted', publisherPrice: 1_000_000, fee: 200_000, total: 1_200_000 } });
 
     const ap = await w.r.user.post(`/api/orders/${id}/approve`, {});
     expect(ap.json()).toMatchObject({ order: { status: 'held' } });
-    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 850_000, held: 1_150_000 });
+    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 800_000, held: 1_200_000 });
 
     expect((await w.ops.post(`/api/operator/orders/${id}/published`, { liveUrl: 'https://pub.example/post' })).statusCode).toBe(200);
     const v = await w.ops.post(`/api/operator/orders/${id}/verify`, {});
     expect(v.json()).toMatchObject({ order: { status: 'released' } });
-    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 850_000, held: 0 });
+    expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 800_000, held: 0 });
     const detail = (await w.r.user.get(`/api/orders/${id}`)).json() as { events: { to: string }[] };
     expect(detail.events.map((e) => e.to)).toContain('released');
   });

@@ -2,8 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { Aurora } from '../components/Aurora';
 import { AuthProvider } from '../components/AuthModal';
-import { Footer } from '../components/Footer';
-import { Nav } from '../components/Nav';
+import { AppShell } from '../components/AppShell';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -23,9 +22,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body suppressHydrationWarning>
         <Aurora />
         <AuthProvider>
-          <Nav />
-          <main className="page">{children}</main>
-          <Footer />
+          <AppShell>{children}</AppShell>
         </AuthProvider>
       </body>
     </html>

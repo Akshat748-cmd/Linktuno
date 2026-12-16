@@ -44,6 +44,9 @@ import { createLinkChecker } from './orders/link-check';
 import { createPaymentProvider } from './payments';
 import { PaymentService } from './payments/service';
 import { registerPaymentRoutes } from './routes/payments';
+import { registerPayoutRoutes } from './routes/payouts';
+import { PayoutService } from './payouts/service';
+import { createCipher } from './infra/keys';
 import { PgLedgerRepo } from './stores/pg-ledger-repo';
 import { registerSendingRoutes, type SendDispatcher } from './routes/sending';
 import { registerAuthRoutes, resolveSessionUser } from './routes/auth';
@@ -182,7 +185,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const orders = new OrderService(pool, { feeBps: config.FEE_BPS, minFee: config.MIN_FEE_MINOR });
     const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
     registerMarketplaceRoutes(app, {
-      auth, config, store, accounts, orders, providers, spend,
+      auth, config, store, accounts, orders, providers, spend, siteLimitFor,
       ledger: new PgLedgerRepo(pool),
       linkChecker: createLinkChecker(fetcher),
       // First email goes out as soon as the order is placed; a failure is logged and the operator can retry from the queue.
@@ -194,7 +197,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         }
       }),
     });
-    registerOutreachRoutes(app, { auth, config, outreach });
+    const payouts = new PayoutService(pool, new PgLedgerRepo(pool), createCipher(config));
+    registerOutreachRoutes(app, { auth, config, outreach, payouts });
+    registerPayoutRoutes(app, { auth, config, payouts });
     onUnmatchedEvent = (ev) => outreach.recordDelivery(ev.messageId, ev.type);
     const paymentProvider = createPaymentProvider(config);
     if (paymentProvider) registerPaymentRoutes(app, { auth, config, payments: new PaymentService(pool, new PgLedgerRepo(pool), paymentProvider, config.PUBLIC_URL) });
@@ -298,6 +303,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     };
   });
 
+  /** How many sites a user may see/order per analysis: everything on a paid plan, FREE_SITE_LIMIT otherwise. */
+  async function siteLimitFor(userId: string | null | undefined): Promise<number> {
+    if (userId && deps.db) {
+      const r = await deps.db.$client.query('select plan from users where id = $1', [userId]);
+      if (r.rows[0]?.plan === 'pro') return Infinity;
+    }
+    return config.FREE_SITE_LIMIT;
+  }
+
   // Access = authenticated owner OR valid, unexpired claim token. Never decrypts contact emails (ADR-006).
   async function authorise(id: string, req: FastifyRequest) {
     const analysis = await store.get(id, { decryptContacts: false });
@@ -317,7 +331,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (a.status === 403) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
     const catalogMap = catalog ? await catalog.getMany(a.analysis.targets.map((t) => t.domain)) : undefined;
     reply.header('cache-control', 'no-store');
-    return toAnalysisView(a.analysis, providers.isMock, a.unlocked, catalogMap);
+    const limit = a.unlocked ? await siteLimitFor(a.analysis.userId) : undefined;
+    return toAnalysisView(a.analysis, providers.isMock, a.unlocked, catalogMap, limit);
   });
 
   // Full list for the analysis OWNER only (a claim token is not enough). Plaintext emails are never decrypted or serialised.
@@ -329,10 +344,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (analysis.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
     const raw = Number(req.query.page ?? 1);
     if (!Number.isInteger(raw) || raw < 1 || raw > 10_000) return reply.code(400).send(err('BAD_REQUEST', 'Invalid page.'));
-    const total = analysis.targets.length;
+    const limit = await siteLimitFor(user.id);
+    const allowed = analysis.targets.slice(0, limit);
+    const total = allowed.length;
     const totalPages = Math.max(1, Math.ceil(total / TARGETS_PAGE_SIZE));
     const start = (raw - 1) * TARGETS_PAGE_SIZE;
-    const slice = analysis.targets.slice(start, start + TARGETS_PAGE_SIZE);
+    const slice = allowed.slice(start, start + TARGETS_PAGE_SIZE);
     const catalogMap = catalog ? await catalog.getMany(slice.map((t) => t.domain)) : undefined;
     const res: TargetsPage = {
       items: slice.map((t) => toTargetView(t, catalogMap)),
@@ -340,8 +357,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       pageSize: TARGETS_PAGE_SIZE,
       total,
       totalPages,
-      selectable: analysis.targets.filter(hasTargetContact).length,
-      pending: analysis.targets.filter((t) => t.contactStatus === 'pending').length,
+      selectable: allowed.filter(hasTargetContact).length,
+      lockedCount: Math.max(0, analysis.targets.length - allowed.length),
+      pending: allowed.filter((t) => t.contactStatus === 'pending').length,
     };
     reply.header('cache-control', 'no-store');
     return res;

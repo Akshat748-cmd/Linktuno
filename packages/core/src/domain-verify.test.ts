@@ -31,3 +31,14 @@ describe('domain verification helpers', () => {
     expect(m.wellKnown.content).toBe(T);
   });
 });
+
+describe('dns verification', () => {
+  it('matches the TXT value, including records split into several strings', async () => {
+    const { dnsRecordsHaveToken, verificationMethods } = await import('./domain-verify');
+    expect(verificationMethods(T).dns).toEqual({ type: 'TXT', name: '_linktuno-verify', value: `linktuno-verify=${T}` });
+    expect(dnsRecordsHaveToken([['v=spf1 -all'], [`linktuno-verify=${T}`]], T)).toBe(true);
+    expect(dnsRecordsHaveToken([['linktuno-verify=', T]], T)).toBe(true);
+    expect(dnsRecordsHaveToken([[`linktuno-verify=other`]], T)).toBe(false);
+    expect(dnsRecordsHaveToken([], T)).toBe(false);
+  });
+});

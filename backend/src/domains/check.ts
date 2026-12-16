@@ -1,9 +1,17 @@
-import { fileHasVerifyToken, htmlHasVerifyMeta, VERIFY_FILE_PATH } from '@linktuno/core';
+import { dnsRecordsHaveToken, fileHasVerifyToken, htmlHasVerifyMeta, VERIFY_DNS_LABEL, VERIFY_FILE_PATH } from '@linktuno/core';
 import type { SafeFetcher } from '@linktuno/net';
 import type { CheckResult } from '../account-store';
+import { getTxtResolver, type TxtResolver } from './dns';
 
-/** Fetches the domain (apex, then www) via safeFetch and looks for the token (meta tag or well-known file). */
-export async function checkDomainToken(fetcher: SafeFetcher, domain: string, token: string): Promise<CheckResult> {
+/**
+ * Looks for the token three ways: a DNS TXT record (needs no website change), then, via safeFetch on the apex and www hosts,
+ * a well-known file or a meta tag on the home page.
+ */
+export async function checkDomainToken(fetcher: SafeFetcher, domain: string, token: string, resolver: TxtResolver | null = getTxtResolver()): Promise<CheckResult> {
+  if (resolver) {
+    const records = await resolver(`${VERIFY_DNS_LABEL}.${domain}`).catch(() => [] as string[][]);
+    if (dnsRecordsHaveToken(records, token)) return 'verified';
+  }
   let reachedAny = false;
   for (const host of [domain, `www.${domain}`]) {
     try {

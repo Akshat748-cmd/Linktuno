@@ -6,6 +6,7 @@ import type { Auth } from '../auth/create-auth';
 import type { Config } from '../config';
 import { OrderError } from '../orders/order-service';
 import { replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
+import { PayoutDetailsInput, PayoutError, type PayoutService } from '../payouts/service';
 import { toOrderView } from './marketplace';
 import { resolveSessionUser } from './auth';
 
@@ -40,8 +41,8 @@ const PublisherReplyBody = z.discriminatedUnion('action', [
 
 export const signInbound = (secret: string, ts: number, raw: string | Buffer) => createHmac('sha256', secret).update(`inbound.${ts}.`).update(raw).digest('hex');
 
-export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth; config: Config; outreach: OutreachService }): void {
-  const { auth, config, outreach } = deps;
+export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth; config: Config; outreach: OutreachService; payouts?: PayoutService }): void {
+  const { auth, config, outreach, payouts } = deps;
 
   // Publisher opt-out. GET shows nothing destructive-by-prefetch-risk: link scanners may GET, so GET only confirms; POST suppresses.
   app.get('/api/outreach/unsubscribe/:orderId/:sig', async (req, reply) => {
@@ -67,7 +68,27 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     const view = await outreach.getReplyView(orderId);
     if (!view) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     reply.header('cache-control', 'no-store');
-    return view;
+    return { ...view, payoutOnFile: payouts ? await payouts.hasDetails(view.domain) : null };
+  });
+
+  // Publisher gives bank/PayPal details once, from the same signed link. Saved details cannot be overwritten from here.
+  app.post('/api/outreach/payout/:orderId/:sig', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const { orderId, sig } = req.params as { orderId: string; sig: string };
+    if (!payouts) return reply.code(404).send(err('NOT_FOUND', 'Not available.'));
+    if (!z.string().uuid().safeParse(orderId).success || !replySigValid(config.HASH_SECRET, orderId, sig)) {
+      return reply.code(404).send(err('NOT_FOUND', 'Reply link is invalid or expired.'));
+    }
+    const body = PayoutDetailsInput.safeParse(req.body);
+    if (!body.success) return reply.code(400).send(err('BAD_INPUT', body.error.issues[0]?.message ?? 'Invalid payout details.'));
+    const view = await outreach.getReplyView(orderId);
+    if (!view) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      await payouts.saveFirst(view.domain, body.data);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof PayoutError) return reply.code(409).send(err(e.code, e.message));
+      throw e;
+    }
   });
 
   app.post('/api/outreach/reply/:orderId/:sig', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {

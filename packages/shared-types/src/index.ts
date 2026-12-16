@@ -102,6 +102,8 @@ export interface TargetView {
   metrics: Record<string, number | string>;
   /** Search phrases this site ranks for (best first) and the industries it says it works in. */
   rankingKeywords: { keyword: string; position: number; yourPosition: number | null }[];
+  /** Real count of ranking keywords; larger than rankingKeywords.length when the preview is trimmed. */
+  rankingKeywordsTotal?: number;
   industries: { id: string; label: string }[];
   acceptsGuestPosts: boolean | null;
   contactAvailable: boolean;
@@ -124,6 +126,8 @@ export interface TargetsPage {
   totalPages: number;
   /** Targets in the whole analysis that have a usable contact (selectable). */
   selectable: number;
+  /** Sites beyond the plan's limit that are not included in `items`/`total`. */
+  lockedCount?: number;
   /** Targets whose contact lookup is still running; the client polls while this is > 0. */
   pending: number;
 }
@@ -149,6 +153,8 @@ export interface AnalysisView {
   error: { code: AnalysisErrorCode; message: string } | null;
   competitors: TargetView[];
   totalFound: number;
+  /** Sites hidden behind a plan upgrade (signed-in owner on the free plan). */
+  lockedCount?: number;
   unlocked: boolean;
   /** True while PROVIDER_MODE=mock so the UI can label demo data. */
   demoData: boolean;
@@ -174,7 +180,7 @@ export interface DomainView {
   verifiedAt: string | null;
   lastCheckedAt: string | null;
   verifyToken: string;
-  methods: { metaTag: string; wellKnown: { path: string; content: string } };
+  methods: { metaTag: string; wellKnown: { path: string; content: string }; dns: { type: 'TXT'; name: string; value: string } };
 }
 
 // ───────────── campaigns (screen 6) ─────────────

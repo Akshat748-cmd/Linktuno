@@ -21,6 +21,8 @@ export interface MarketplaceRouteDeps {
   ledger: PgLedgerRepo;
   linkChecker: LinkChecker;
   providers?: Providers;
+  /** Per-user cap on orderable sites per analysis (plan gating). */
+  siteLimitFor?: (userId: string) => Promise<number>;
   spend?: SpendTracker;
   /** Called when a customer places an order, so the outreach email can be queued (Step 3). */
   onOrderPlaced?: (order: Order) => void | Promise<void>;
@@ -129,6 +131,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     const byId = new Map(analysis.targets.map((t) => [t.id, t]));
     const chosen = [...new Set(body.data.targetIds)].map((id) => byId.get(id));
     if (chosen.some((t) => !t)) return reply.code(400).send(err('BAD_INPUT', 'One of the sites is not part of this analysis.'));
+    const allowedIds = new Set(analysis.targets.slice(0, deps.siteLimitFor ? await deps.siteLimitFor(u.id) : Infinity).map((t) => t.id));
+    if (chosen.some((t) => !allowedIds.has(t!.id))) return reply.code(402).send(err('UPGRADE_REQUIRED', 'These sites are part of the full list. Upgrade to reach out to them.'));
     // Only pages on the customer's own VERIFIED domains may be offered (and only the page being promoted must be theirs too).
     const verified = (await accounts.listDomains(u.id)).filter((d) => d.verifiedAt).map((d) => d.domain);
     const onVerified = (raw: string) => {

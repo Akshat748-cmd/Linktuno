@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../components/AuthModal';
-import { ApiError, opAction, opListOrders, opMessages, type OrderMessageView, type OrderStatus, type OrderView } from '../../lib/api';
+import { ApiError, opAction, opListOrders, opMarkPaid, opMessages, opPayables, type OrderMessageView, type OrderStatus, type OrderView, type PayableView } from '../../lib/api';
 import { money, STATUS_LABEL } from '../../lib/orders-ui';
 
 const QUEUES: { status: OrderStatus; title: string }[] = [
@@ -11,6 +11,57 @@ const QUEUES: { status: OrderStatus; title: string }[] = [
   { status: 'held', title: 'Paid and held: publish, then add the link' },
   { status: 'published', title: 'Published: verify the link' },
 ];
+
+function Payouts() {
+  const [rows, setRows] = useState<PayableView[]>([]);
+  const [refs, setRefs] = useState<Record<string, string>>({});
+  const [note, setNote] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setRows((await opPayables()).payables);
+    } catch {
+      /* the page already handles access errors */
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function paid(p: PayableView) {
+    const reference = (refs[p.domain] ?? '').trim();
+    setNote(null);
+    try {
+      await opMarkPaid({ domain: p.domain, amount: p.owed, reference });
+      setNote(`Recorded payout of ${money(p.owed, p.currency)} to ${p.domain}.`);
+      setRefs((r) => ({ ...r, [p.domain]: '' }));
+      await load();
+    } catch (e) {
+      setNote(e instanceof ApiError ? e.message : 'Could not record the payout.');
+    }
+  }
+  const detailText = (d: PayableView['details']) =>
+    !d ? null : d.method === 'paypal' ? `PayPal: ${d.paypalEmail}` : `${d.accountHolder} · ${d.bankName} · A/C ${d.accountNumber} · ${d.routingCode} · ${d.country}`;
+
+  return (
+    <>
+      <h2 className="res-title" style={{ marginTop: 36 }}>Publisher <span className="grad-text">payouts</span></h2>
+      <p className="res-sub">Pay these outside the app (bank or PayPal), then record it here with the transaction reference.</p>
+      {note && <div className="hint" role="status" style={{ marginTop: 12 }}>{note}</div>}
+      <section className="card glass table-card">
+        {rows.length === 0 && <p className="sub">Nobody is owed money right now.</p>}
+        {rows.map((p) => (
+          <div key={`${p.domain}-${p.currency}`} className="o-row" style={{ display: 'block', padding: '12px 4px' }}>
+            <div className="o-main"><div className="d">{p.domain} · {money(p.owed, p.currency)}</div><div className="s">{detailText(p.details) ?? 'No payout details yet. Ask the publisher to add them from their reply link.'}</div></div>
+            {p.details && (
+              <div className="inline-form">
+                <input aria-label={`Transaction reference for ${p.domain}`} placeholder="Bank / PayPal transaction reference" value={refs[p.domain] ?? ''} onChange={(e) => setRefs((r) => ({ ...r, [p.domain]: e.target.value }))} />
+                <button className="btn btn-primary" disabled={(refs[p.domain] ?? '').trim().length < 3} onClick={() => void paid(p)}>Mark paid</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
 
 export default function OperatorPage() {
   const { user, loading } = useAuth();
@@ -98,6 +149,7 @@ export default function OperatorPage() {
           </div>
         ))}
       </section>
+      <Payouts />
     </div>
   );
 }
