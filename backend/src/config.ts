@@ -26,7 +26,10 @@ const EnvSchema = z.object({
 
   PROVIDER_MODE: z.enum(['mock', 'live']).default('mock'),
   /** Target-site source. openseo = real "who ranks above you" data (needs OPENSEO_API_KEY + OPENSEO_PROJECT_ID). */
-  SERP_PROVIDER: z.enum(['mock', 'openseo']).default('mock'),
+  SERP_PROVIDER: z.enum(['mock', 'openseo', 'serpapi']).default('mock'),
+  /** SERP_PROVIDER=serpapi: key and Google country (in, us, ...). */
+  SERPAPI_API_KEY: optionalString,
+  SERPAPI_GL: z.string().default('in'),
   /** Authority numbers per target (rank, spam score). openseo costs ~89 credits per NEW site; cached 30 days, shared by all users. */
   METRICS_PROVIDER: z.enum(['none', 'openseo']).default('none'),
   /** Only sites with at least this rank are shown (0-100). */

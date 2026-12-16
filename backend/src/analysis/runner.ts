@@ -165,6 +165,8 @@ export class AnalysisPipeline {
       }
     }
     if (!site) return [niche.toLowerCase()];
+    // JS-rendered pages leave (almost) no text: describe the business by the category the user picked so the model has something to go on.
+    if (site.text.length < 150) site = { ...site, description: site.description || `A website in the ${niche} category.`, text: `${site.text} ${niche}`.trim() };
     if (providers.llm) {
       try {
         await this.deps.spend?.add(COST.llmCall);
@@ -289,7 +291,13 @@ export class AnalysisPipeline {
         }
 
         const signals = extractSiteSignals(res.text());
-        if (looksJsOnly(signals)) throw new PipelineError('JS_ONLY', ERROR_MESSAGES.JS_ONLY);
+        if (looksJsOnly(signals)) {
+          // A page that only renders with JavaScript has no text for us to read. With at least a title we can still carry on:
+          // the user picks the closest category (same step as for unclassifiable sites) and keywords come from that category.
+          if (!signals.title.trim()) throw new PipelineError('JS_ONLY', ERROR_MESSAGES.JS_ONLY);
+          await store.update(id, { status: 'needs_category', niche: null });
+          return;
+        }
         summary = signals;
         await sleep(stepDelayMs);
 

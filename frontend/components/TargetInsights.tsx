@@ -84,7 +84,7 @@ export function TargetInsights({
               <li key={k.keyword} className={above ? 'above' : ''}>
                 <span className="kw" title="Google search keyword">{k.keyword}</span>
                 <span className="pos" title="Organic position on Google">Rank #{k.position}</span>
-                <span className="you">{k.yourPosition === null ? 'your site: not in top 20' : `your site: Rank #${k.yourPosition}`}</span>
+                <span className="you">{k.yourPosition === null ? 'your site: not in top results' : `your site: Rank #${k.yourPosition}`}</span>
               </li>
             );
           })}

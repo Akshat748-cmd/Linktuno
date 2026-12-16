@@ -14,6 +14,7 @@ import { SiteProfiler } from './site-profile';
 import { heuristicKeywords } from './keywords';
 import { detectSiteType, isPlatform, isTrainingInstitute, normalizeDomain, rankCandidates } from './discovery';
 import { OpenSeoSerpProvider, parseCompetitor, parseSerpResults } from './serp-openseo';
+import { SerpApiSerpProvider } from './serp-serpapi';
 import type { ContactProvider, Providers, SerpProvider } from './types';
 
 /**
@@ -56,13 +57,18 @@ export { SiteProfiler, type SiteProfile } from './site-profile';
 export { extractEmails, rankEmails } from './emails';
 export { OpenSeoClient, OpenSeoError, OPENSEO_DEFAULT_URL } from './openseo';
 export { OpenSeoSerpProvider, parseCompetitor, parseSerpResults };
+export { SerpApiSerpProvider, SerpApiError } from './serp-serpapi';
 export { rankCandidates, isPlatform, isTrainingInstitute, normalizeDomain, detectSiteType };
 
 export interface ProviderEnv extends LlmEnv {
   PROVIDER_MODE: 'mock' | 'live';
   TURNSTILE_SECRET?: string | undefined;
   /** Where target sites come from. Default mock (fake `.example` domains). */
-  SERP_PROVIDER?: 'mock' | 'openseo' | undefined;
+  SERP_PROVIDER?: 'mock' | 'openseo' | 'serpapi' | undefined;
+  /** SerpApi key (SERP_PROVIDER=serpapi). The free plan has 250 searches a month. */
+  SERPAPI_API_KEY?: string | undefined;
+  /** Google country for SerpApi, e.g. in or us. */
+  SERPAPI_GL?: string | undefined;
   /** Authority numbers (rank, spam score) for each target. none = not shown. */
   METRICS_PROVIDER?: 'none' | 'openseo' | undefined;
   /** Where contact emails come from. Default mock. `site` = read the target site's own public pages. */
@@ -119,6 +125,11 @@ export function createProviders(env: ProviderEnv, deps: ProviderDeps = {}): Prov
       });
     }
     if (env.METRICS_PROVIDER === 'openseo') metrics = new CachedMetricsProvider(new OpenSeoMetricsProvider(client), deps.metricsCache ?? new InMemoryMetricsCache());
+  }
+
+  if (serpKind === 'serpapi') {
+    if (!env.SERPAPI_API_KEY) throw new Error('SERP_PROVIDER=serpapi needs SERPAPI_API_KEY');
+    serp = new SerpApiSerpProvider({ apiKey: env.SERPAPI_API_KEY, ...(env.SERPAPI_GL ? { gl: env.SERPAPI_GL } : {}), ...(env.SERP_LANGUAGE ? { hl: env.SERP_LANGUAGE } : {}) });
   }
 
   let contacts: ContactProvider = new MockContactProvider();

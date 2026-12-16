@@ -78,11 +78,23 @@ describe.each(KINDS)('analysis flow [%s]', (kind) => {
     expect((await c.post(`/api/analyses/${analysisId}/category`, { category: 'travel' }, tok)).statusCode).toBe(409);
   });
 
-  it('fails clearly for unreachable, bot-blocked and JS-only sites', async () => {
+  it('JS-rendered sites with a title ask for a category instead of failing, then continue', async () => {
+    const h = await setup(kind, { fetcher: fakeFetcher({ body: html('<div id="root"></div>', '<script src="/app.js"></script>') }) });
+    const c = h.newClient();
+    const { analysisId, claimToken } = await h.create(c);
+    const tok = { 'x-claim-token': claimToken };
+    const parked = await h.waitFor(c, analysisId, (v) => v.needsCategory, claimToken);
+    expect(parked.status).toBe('needs_category');
+    expect((await c.post(`/api/analyses/${analysisId}/category`, { category: 'education' }, tok)).statusCode).toBe(200);
+    const done = await h.waitFor(c, analysisId, (v) => v.status === 'done', claimToken);
+    expect(done.category).toBe('education');
+  });
+
+  it('fails clearly for unreachable, bot-blocked and JS-only sites with nothing readable', async () => {
     for (const [page, code] of [
       [{ status: 500 }, 'UNREACHABLE'],
       [{ status: 403 }, 'BOT_BLOCKED'],
-      [{ body: html('<div id="root"></div>', '<script src="/app.js"></script>') }, 'JS_ONLY'],
+      [{ body: '<html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>' }, 'JS_ONLY'],
     ] as const) {
       const h = await setup(kind, { fetcher: fakeFetcher(page) });
       const c = h.newClient();
