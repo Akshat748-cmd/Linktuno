@@ -32,6 +32,9 @@ const env = {
   WALLET_DEMO_TOPUP: 'true',
   OPERATOR_EMAILS: 'ops@e2e.test',
   RECIPIENT_COOLDOWN_DAYS: '0',
+  PAYOUT_COOLING_DAYS: '0',
+  DEV_OUTREACH_TO: '',
+  REPLY_TO_EMAIL: '',
 };
 
 export default defineConfig({
