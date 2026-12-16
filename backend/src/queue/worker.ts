@@ -7,6 +7,8 @@ import { AnalysisPipeline } from '../analysis/runner';
 import type { CampaignStore } from '../campaign-store';
 import type { SendPipeline } from '../campaigns/send-pipeline';
 import { checkDomainToken } from '../domains/check';
+import { recheckReleasedOrders } from '../orders/durability';
+import { createLinkChecker } from '../orders/link-check';
 import { relayOutbox } from '../outbox/relay';
 import type { AnalysisStore } from '../store';
 import { bullConnection, QUEUE_NAMES, type Queues } from './queues';
@@ -28,6 +30,8 @@ export interface WorkerDeps {
   cleanupIntervalMinutes: number;
   /** How often the outbox relay polls, ms (default 1000). */
   outboxPollMs?: number;
+  /** Days after release to re-verify live links (default 90). */
+  guaranteeDays?: number;
   log: Log;
 }
 
@@ -89,6 +93,16 @@ export async function startWorkers(deps: WorkerDeps): Promise<RunningWorkers> {
         if (ids.length > 0) log.warn({ reaped: ids.length }, 'requeued stuck sends');
       } else if (job.name === 'domain-recheck') {
         log.info(await recheckDomains(deps), 'domain recheck');
+      } else if (job.name === 'link-durability-recheck' && deps.db) {
+        log.info(
+          await recheckReleasedOrders({
+            pool: deps.db.$client,
+            linkChecker: createLinkChecker(deps.fetcher),
+            ...(deps.guaranteeDays !== undefined ? { guaranteeDays: deps.guaranteeDays } : {}),
+            log,
+          }),
+          'link durability recheck',
+        );
       }
     },
     { ...opts, concurrency: 1 },
@@ -119,6 +133,7 @@ export async function startWorkers(deps: WorkerDeps): Promise<RunningWorkers> {
   await queues.maintenance.upsertJobScheduler('retention-purge', { every: deps.cleanupIntervalMinutes * 60_000 }, { name: 'purge' });
   await queues.maintenance.upsertJobScheduler('reap-sending', { every: 120_000 }, { name: 'reap-sending' });
   await queues.maintenance.upsertJobScheduler('domain-recheck', { pattern: '0 2 * * *', tz: 'UTC' }, { name: 'domain-recheck' });
+  await queues.maintenance.upsertJobScheduler('link-durability-recheck', { pattern: '0 3 * * *', tz: 'UTC' }, { name: 'link-durability-recheck' });
 
   // Outbox relay: Postgres -> BullMQ.
   let relayTimer: NodeJS.Timeout | undefined;

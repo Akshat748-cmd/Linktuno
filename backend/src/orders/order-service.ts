@@ -61,8 +61,13 @@ const toOrder = (r: Row): Order => ({
   articleBrief: r.article_brief ?? null,
 });
 
+export interface LinkCheckOptions {
+  /** Paid placements may carry rel="sponsored" per Google Spam Policies; editorial/exchange links must stay plain followed links. */
+  allowSponsored?: boolean;
+}
+
 /** Called by `verifyAndRelease`: true only if our own check sees the link live on the publisher's page. */
-export type LinkChecker = (liveUrl: string, targetUrl: string, anchorText?: string | null) => Promise<boolean>;
+export type LinkChecker = (liveUrl: string, targetUrl: string, anchorText?: string | null, opts?: LinkCheckOptions) => Promise<boolean>;
 
 /**
  * The only place that changes an order's status. Every change: locks the order row, checks the state machine,
@@ -173,8 +178,8 @@ export class OrderService {
           throw new OrderError('BAD_INPUT', `A ${o.kind === 'exchange' ? 'link exchange' : 'free editorial'} order has no price`);
         }
       },
-      patch: () => {
-        const q = this.quoteOf(publisherPrice);
+      patch: (o) => {
+        const q = this.quoteOf(publisherPrice, o.currency);
         return {
           publisher_price: q.publisherPrice,
           fee: q.fee,
@@ -227,7 +232,7 @@ export class OrderService {
     if (!o.liveUrl || !o.targetUrl) throw new OrderError('BAD_INPUT', 'Order needs liveUrl and targetUrl');
     let ok = false;
     try {
-      ok = await check(o.liveUrl, o.targetUrl, o.anchorText);
+      ok = await check(o.liveUrl, o.targetUrl, o.anchorText, { allowSponsored: o.kind === 'paid' });
     } catch {
       ok = false;
     }
@@ -272,9 +277,9 @@ export class OrderService {
 
   // ───────── internals ─────────
 
-  private quoteOf(price: number): Quote {
+  private quoteOf(price: number, currency: LedgerCurrency = 'INR'): Quote {
     try {
-      return computeQuote(price, this.policy);
+      return computeQuote(price, this.policy, currency);
     } catch {
       throw new OrderError('BAD_INPUT', 'Price must be a whole number of minor units');
     }
@@ -293,11 +298,11 @@ export class OrderService {
     await c.query('insert into order_events (order_id, from_status, to_status, actor, note) values ($1,$2,$3,$4,$5)', [o.id, o.status, to, actor, note ?? null]);
   }
 
-  private async step(orderId: string, to: OrderStatus, actor: Actor, opts: { before?: (o: Order) => void; patch?: () => Record<string, unknown>; note?: string } = {}): Promise<Order> {
+  private async step(orderId: string, to: OrderStatus, actor: Actor, opts: { before?: (o: Order) => void; patch?: (o: Order) => Record<string, unknown>; note?: string } = {}): Promise<Order> {
     return this.withOrder(orderId, async (c, o) => {
       this.assertTransition(o.status, to);
       opts.before?.(o);
-      const patch = { ...(opts.patch?.() ?? {}), status: to };
+      const patch = { ...(opts.patch?.(o) ?? {}), status: to };
       const keys = Object.keys(patch);
       await c.query(`update orders set ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')} where id = $1`, [o.id, ...keys.map((k) => (patch as Record<string, unknown>)[k])]);
       await this.event(c, o, to, actor, opts.note);

@@ -15,12 +15,13 @@ function sameTarget(href: string, base: string, target: URL): boolean {
 }
 
 /**
- * Our own proof that a placement is real: the publisher's live page must contain a plain (followed) link to the
- * customer's URL (with the requested anchor text, when one was set), and the page itself must be indexable. nofollow / sponsored / ugc links and noindex pages do not count.
+ * Our own proof that a placement is real: the publisher's live page must contain a followed link to the
+ * customer's URL (with the requested anchor text, when one was set), and the page itself must be indexable.
+ * `nofollow` and `ugc` never count; `rel="sponsored"` is allowed when `opts.allowSponsored` is true (paid placements per Google Spam Policies).
  * The page is fetched through the SSRF-safe fetcher; any error means "not verified".
  */
 export function createLinkChecker(fetcher: SafeFetcher): LinkChecker {
-  return async (liveUrl, targetUrl, anchorText) => {
+  return async (liveUrl, targetUrl, anchorText, opts) => {
     let target: URL;
     try {
       target = new URL(targetUrl);
@@ -33,10 +34,12 @@ export function createLinkChecker(fetcher: SafeFetcher): LinkChecker {
     const robots = ($('meta[name="robots"]').attr('content') ?? '').toLowerCase();
     if (robots.includes('noindex')) return false;
     const wantAnchor = anchorText?.trim().toLowerCase().replace(/\s+/g, ' ');
+    const allowSponsored = opts?.allowSponsored === true;
     let found = false;
     $('a[href]').each((_, el) => {
       const rel = ($(el).attr('rel') ?? '').toLowerCase().split(/\s+/);
-      if (rel.includes('nofollow') || rel.includes('sponsored') || rel.includes('ugc')) return;
+      if (rel.includes('nofollow') || rel.includes('ugc')) return;
+      if (rel.includes('sponsored') && !allowSponsored) return;
       if (!sameTarget($(el).attr('href') ?? '', res.finalUrl, target)) return;
       if (wantAnchor && !$(el).text().toLowerCase().replace(/\s+/g, ' ').includes(wantAnchor)) return;
       found = true;

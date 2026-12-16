@@ -140,11 +140,17 @@ export class AnalysisPipeline {
    * Drops search phrases that are really the user's own brand (e.g. "appic softwares" for appicsoftwares.com): the site
    * always ranks #1 for them, so they say nothing about the niche. Keeps the list as is if nothing else would remain.
    */
-  static withoutBrand(keywords: string[], ownDomain?: string): string[] {
+  static withoutBrand(keywords: string[], ownDomain?: string, siteTitle?: string): string[] {
     const reg = ownDomain ? (registrableDomain(ownDomain) ?? ownDomain) : '';
     const label = reg.split('.')[0]?.toLowerCase().replace(/[^a-z0-9]/g, '') ?? '';
-    if (label.length < 4) return keywords;
+    // The business name as written on the page ("Ashish Memorial Public School (AMPS)" -> "ashish memorial public school"; a domain like ampsschool.in would not catch it).
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+    const name = norm((siteTitle ?? '').split(/[|\u2013\u2014]| - |:/)[0]?.replace(/\([^)]*\)/g, ' ') ?? '');
+    const nameWords = name.split(' ').filter(Boolean);
+    if (label.length < 4 && nameWords.length < 2) return keywords;
     const isBrand = (kw: string) => {
+      if (nameWords.length >= 2 && (norm(kw).includes(name) || (norm(kw).split(' ').length >= 2 && name.includes(norm(kw))))) return true;
+      if (label.length < 4) return false;
       const compact = kw.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (compact.length >= 5 && (compact.includes(label) || label.includes(compact))) return true;
       return kw.toLowerCase().split(/\s+/).some((w) => w.length >= 4 && label.startsWith(w));
@@ -190,12 +196,12 @@ export class AnalysisPipeline {
     if (providers.llm) {
       try {
         await this.deps.spend?.add(COST.llmCall);
-        return AnalysisPipeline.withoutBrand((await extractKeywords(providers.llm, site, { max: keywordCount })).keywords, ownDomain);
+        return AnalysisPipeline.withoutBrand((await extractKeywords(providers.llm, site, { max: keywordCount })).keywords, ownDomain, site.title);
       } catch (err) {
         this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
       }
     }
-    const h = AnalysisPipeline.withoutBrand(heuristicKeywords(site, keywordCount, ownDomain), ownDomain);
+    const h = AnalysisPipeline.withoutBrand(heuristicKeywords(site, keywordCount, ownDomain), ownDomain, site.title);
     return h.length > 0 ? h : [niche.toLowerCase()];
   }
 

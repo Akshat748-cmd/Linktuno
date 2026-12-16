@@ -79,8 +79,12 @@ export function buildTx(tx: LedgerTx): LedgerTx {
 export interface FeePolicy {
   /** Fee in basis points of the publisher's price (1000 = 10 %). */
   feeBps: number;
-  /** Floor for a paid placement, in minor units. */
+  /** Default floor for a paid placement in minor units when `minFeeByCurrency` has no override. */
   minFee: Money;
+  /** Optional per-currency fee floors in minor units (e.g. INR: 20000 = ₹200, USD: 500 = $5). */
+  minFeeByCurrency?: Partial<Record<LedgerCurrency, Money>>;
+  /** Optional per-currency maximum fee caps in minor units (0 / undefined = uncapped). */
+  maxFeeByCurrency?: Partial<Record<LedgerCurrency, Money>>;
 }
 
 export interface Quote {
@@ -91,14 +95,20 @@ export interface Quote {
   total: Money;
 }
 
-/** Fee is rounded half-up, never below the floor, and zero for free (exchange) placements. */
-export function computeQuote(publisherPrice: Money, policy: FeePolicy): Quote {
+/** Fee is rounded half-up, clamped between currency floor and optional cap, and zero for free/exchange placements. */
+export function computeQuote(publisherPrice: Money, policy: FeePolicy, currency: LedgerCurrency = 'INR'): Quote {
   nonNegative(publisherPrice, 'Price');
   if (!Number.isInteger(policy.feeBps) || policy.feeBps < 0 || policy.feeBps > 10_000) throw new LedgerError('INVALID_AMOUNT', 'feeBps must be 0-10000');
-  nonNegative(policy.minFee, 'Minimum fee');
+  const floor = policy.minFeeByCurrency?.[currency] ?? policy.minFee;
+  nonNegative(floor, 'Minimum fee');
+  const rawCap = policy.maxFeeByCurrency?.[currency];
+  if (rawCap !== undefined) nonNegative(rawCap, 'Maximum fee');
+  const cap = rawCap && rawCap > 0 ? rawCap : undefined;
+  if (cap !== undefined && cap < floor) throw new LedgerError('INVALID_AMOUNT', 'Maximum fee cannot be less than minimum fee');
   if (publisherPrice === 0) return { publisherPrice: 0, fee: 0, total: 0 };
   const pct = Math.floor((publisherPrice * policy.feeBps + 5_000) / 10_000);
-  const fee = Math.max(policy.minFee, pct);
+  let fee = Math.max(floor, pct);
+  if (cap !== undefined) fee = Math.min(fee, cap);
   return { publisherPrice, fee, total: publisherPrice + fee };
 }
 

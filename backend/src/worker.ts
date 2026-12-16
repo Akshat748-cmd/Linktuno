@@ -67,6 +67,7 @@ const workers = await startWorkers({
   ...(infra.handle ? { db: infra.handle.db } : {}),
   concurrency: config.WORKER_CONCURRENCY,
   cleanupIntervalMinutes: config.CLEANUP_INTERVAL_MINUTES,
+  guaranteeDays: config.LINK_GUARANTEE_DAYS,
   log,
 });
 log.info({ concurrency: config.WORKER_CONCURRENCY, prefix: config.QUEUE_PREFIX }, 'worker started');

@@ -44,6 +44,7 @@ const app = await buildApp({
   ...(config.SMTP_URL ? { mailer: new SmtpMailer(config.SMTP_URL, config.MAIL_FROM) } : {}),
 });
 
+if (config.NODE_ENV === 'production' && !config.SMTP_URL) app.log.error('SMTP_URL is not set: password-reset and email-verification mails are NOT being sent (links are only written to this log). Set SMTP_URL.');
 if (!config.DATABASE_URL) app.log.warn('DATABASE_URL not set: using IN-MEMORY stores. Data is lost on restart (dev only).');
 if (!config.REDIS_URL) app.log.warn('REDIS_URL not set: rate limits and spend counters are per-process (dev only).');
 app.log.info(queues ? 'jobs: queued (run `npm run dev:worker` / the worker process)' : 'jobs: in-process (no worker needed)');

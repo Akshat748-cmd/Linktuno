@@ -270,6 +270,20 @@ describe.each(KINDS)('provider webhook [%s]', (kind) => {
     expect(next.statusCode).toBe(403);
     expect(next.json()).toMatchObject({ error: { code: 'SENDING_SUSPENDED' } });
   });
+
+  it('auto-suspends a sender when hard bounces exceed 2.5% (tightened from 5%)', async () => {
+    const r = await readyWorld(kind);
+    const id = await createCampaign(r, r.contactIds.slice(0, 25));
+    await send(r, id);
+    await r.h.sendIdle();
+    expect(sentCount(r)).toBe(25);
+    const userId = (await r.h.store.get(r.analysisId))?.userId as string;
+    expect(await r.h.accounts.isSendingSuspended(userId)).toBe(false);
+
+    // 1 / 25 = 4.0% (> 2.5% threshold, would previously have passed under 5%)
+    await post(r, [{ id: 'hb1', type: 'bounce_hard', messageId: messageIds(r)[0] }]);
+    expect(await r.h.accounts.isSendingSuspended(userId)).toBe(true);
+  });
 });
 
 describe.each(KINDS)('send store guarantees [%s]', (kind) => {

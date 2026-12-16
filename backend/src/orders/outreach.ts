@@ -5,6 +5,7 @@ import type { EmailProvider } from '@linktuno/providers';
 import type { Pool } from 'pg';
 import type { CampaignStore } from '../campaign-store';
 import type { Config } from '../config';
+import { renderOutreachEmail } from '../infra/email-templates';
 import type { AnalysisStore } from '../store';
 import type { Order, OrderService } from './order-service';
 import type { PublisherCatalogEntry, PublisherCatalogRepo } from './publisher-catalog';
@@ -29,18 +30,35 @@ export function replySigValid(secret: string, orderId: string, sig: string): boo
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Order ids are carried in the reply address: order+<uuid>@inbound-domain. */
+/** Order ids are carried in the reply address: `order+<uuid>@inbound-domain` or `mailbox+order-<uuid>@gmail.com`. */
 export function orderIdFromAddress(addr: string): string | null {
-  return /(?:^|[<\s])order\+([0-9a-f-]{36})@/i.exec(addr)?.[1]?.toLowerCase() ?? null;
+  return /(?:^|[<\s])(?:order\+|[^\s<@]+\+order[-+])([0-9a-f-]{36})@/i.exec(addr)?.[1]?.toLowerCase() ?? null;
 }
 
 type OutreachConfig = Pick<Config, 'PUBLIC_URL' | 'SENDING_DOMAIN' | 'SENDING_ENABLED' | 'RECIPIENT_COOLDOWN_DAYS' | 'HASH_SECRET' | 'WEBHOOK_SECRET'> & {
   INBOUND_DOMAIN?: string | undefined;
+  REPLY_TO_EMAIL?: string | undefined;
   DEV_OUTREACH_TO?: string | undefined;
   PLATFORM_NAME: string;
   PLATFORM_ADDRESS: string;
   SUPPORT_EMAIL?: string | undefined;
 };
+
+/** Builds the per-order Reply-To address, preferring `+order-<id>` sub-addressing on `REPLY_TO_EMAIL` when set. */
+export function buildReplyTo(
+  orderId: string,
+  config: Pick<OutreachConfig, 'REPLY_TO_EMAIL' | 'INBOUND_DOMAIN' | 'SENDING_DOMAIN'>,
+): string {
+  const mailbox = config.REPLY_TO_EMAIL?.trim();
+  const at = mailbox ? mailbox.lastIndexOf('@') : -1;
+  if (mailbox && at > 0) {
+    const local = mailbox.slice(0, at);
+    const domain = mailbox.slice(at + 1);
+    const baseLocal = local.split('+')[0] || local;
+    return `${baseLocal}+order-${orderId}@${domain}`;
+  }
+  return `order+${orderId}@${config.INBOUND_DOMAIN ?? config.SENDING_DOMAIN}`;
+}
 
 export interface PublisherReplyView {
   orderId: string;
@@ -143,50 +161,32 @@ export class OutreachService {
     const base = config.PUBLIC_URL.replace(/\/$/, '');
     const unsubUrl = `${base}/api/outreach/unsubscribe/${order.id}/${unsubscribeSig(config.HASH_SECRET, order.id)}`;
     const replyUrl = `${base}/p/${order.id}/${replySig(config.HASH_SECRET, order.id)}`;
+    const targetUrl = order.targetUrl ?? `https://${site}`;
 
-    let ask: string;
-    let subject: string;
-    if (order.kind === 'exchange') {
-      ask = `We would like to propose a peer link exchange: you link to the page below and ${site} links back to you from one of these verified pages:\n${order.exchangeUrls.map((u) => `- ${u}`).join('\n')}`;
-      subject = `Link exchange proposal: ${site} and ${order.domain}`;
-    } else if (order.kind === 'free') {
-      const topicsBlock = order.pitchTopics.map((t, i) => `${i + 1}. ${t}`).join('\n');
-      const samplesBlock = order.sampleUrls.length > 0 ? `\n\nWriting samples from ${site}:\n${order.sampleUrls.map((u) => `- ${u}`).join('\n')}` : '';
-      ask = `Would you be open to an original, practical guest article contributed for your readers? Proposed topic angles:\n${topicsBlock}${samplesBlock}`;
-      subject = `Editorial article pitch for ${order.domain}`;
-    } else {
-      ask = 'Do you accept sponsored posts or listicle placements? If so, what is your price for a placement that links to the page below?';
-      subject = `Sponsored post enquiry for ${order.domain}`;
-    }
-    subject = subject.slice(0, 200);
-
-    const text = [
-      'Hello,',
-      '',
-      `I am writing on behalf of ${site} through ${config.PLATFORM_NAME}. We found ${order.domain} while looking for relevant sites in the same field.`,
-      '',
-      ask,
-      '',
-      `Reference page on ${site}: ${order.targetUrl ?? `https://${site}`}`,
-      '',
-      `Respond in one click (send your rate, accept a swap/topic, or decline): ${replyUrl}`,
-      'Or simply reply to this email with your rate or conditions, or a short "no thanks".',
-      '',
-      `Thanks,\n${config.PLATFORM_NAME}, for ${site}`,
-      '',
-      '--',
-      `${config.PLATFORM_NAME} · ${config.PLATFORM_ADDRESS}`,
-      ...(config.SUPPORT_EMAIL ? [`Questions about this email? ${config.SUPPORT_EMAIL}`] : []),
-      `Not interested? Opt out here and we will not contact you again: ${unsubUrl}`,
-    ].join('\n');
-    const inbound = config.INBOUND_DOMAIN ?? config.SENDING_DOMAIN;
+    const { subject, text, html } = renderOutreachEmail({
+      kind: order.kind,
+      site,
+      targetDomain: order.domain,
+      targetUrl,
+      exchangeUrls: order.exchangeUrls,
+      pitchTopics: order.pitchTopics,
+      sampleUrls: order.sampleUrls,
+      anchorText: order.anchorText,
+      articleBrief: order.articleBrief,
+      replyUrl,
+      unsubUrl,
+      platformName: config.PLATFORM_NAME,
+      platformAddress: config.PLATFORM_ADDRESS,
+      supportEmail: config.SUPPORT_EMAIL,
+    });
 
     const { messageId } = await email.send(
       {
         to: config.DEV_OUTREACH_TO ?? target.contactEmail,
-        replyTo: `order+${order.id}@${inbound}`,
+        replyTo: buildReplyTo(order.id, config),
         subject,
         text,
+        html,
         headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', 'X-Linktuno-Order': order.id },
       },
       { idempotencyKey: `order-outreach:${order.id}` },

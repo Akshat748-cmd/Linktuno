@@ -28,32 +28,46 @@ function Payouts() {
   async function paid(p: PayableView) {
     const reference = (refs[p.domain] ?? '').trim();
     setNote(null);
+    if (p.eligible <= 0) {
+      setNote(`Payout for ${p.domain} is still inside the cooling window.`);
+      return;
+    }
     try {
-      await opMarkPaid({ domain: p.domain, amount: p.owed, reference });
-      setNote(`Recorded payout of ${money(p.owed, p.currency)} to ${p.domain}.`);
+      await opMarkPaid({ domain: p.domain, amount: p.eligible, reference });
+      setNote(`Recorded payout of ${money(p.eligible, p.currency)} to ${p.domain}.`);
       setRefs((r) => ({ ...r, [p.domain]: '' }));
       await load();
     } catch (e) {
       setNote(e instanceof ApiError ? e.message : 'Could not record the payout.');
     }
   }
-  const detailText = (d: PayableView['details']) =>
-    !d ? null : d.method === 'paypal' ? `PayPal: ${d.paypalEmail}` : `${d.accountHolder} · ${d.bankName} · A/C ${d.accountNumber} · ${d.routingCode} · ${d.country}`;
+  const detailText = (d: PayableView['details']) => {
+    if (!d) return null;
+    const base = d.method === 'paypal' ? `PayPal: ${d.paypalEmail}` : `${d.accountHolder} · ${d.bankName} · A/C ${d.accountNumber} · ${d.routingCode} · ${d.country}`;
+    const tax = [d.pan ? `PAN ${d.pan}` : null, d.gstin ? `GSTIN ${d.gstin}` : null].filter(Boolean).join(' · ');
+    return tax ? `${base} · ${tax}` : base;
+  };
 
   return (
     <>
       <h2 className="res-title" style={{ marginTop: 36 }}>Publisher <span className="grad-text">payouts</span></h2>
-      <p className="res-sub">Pay these outside the app (bank or PayPal), then record it here with the transaction reference.</p>
+      <p className="res-sub">Pay eligible balances outside the app (bank or PayPal) after the 7-day cooling window, then record the transaction reference.</p>
       {note && <div className="hint" role="status" style={{ marginTop: 12 }}>{note}</div>}
       <section className="card glass table-card">
         {rows.length === 0 && <p className="sub">Nobody is owed money right now.</p>}
         {rows.map((p) => (
           <div key={`${p.domain}-${p.currency}`} className="o-row" style={{ display: 'block', padding: '12px 4px' }}>
-            <div className="o-main"><div className="d">{p.domain} · {money(p.owed, p.currency)}</div><div className="s">{detailText(p.details) ?? 'No payout details yet. Ask the publisher to add them from their reply link.'}</div></div>
-            {p.details && (
+            <div className="o-main">
+              <div className="d">
+                {p.domain} · Eligible {money(p.eligible, p.currency)}
+                {p.cooling > 0 && ` (Cooling ${money(p.cooling, p.currency)}${p.nextEligibleAt ? ` until ${new Date(p.nextEligibleAt).toLocaleDateString()}` : ''})`}
+              </div>
+              <div className="s">{detailText(p.details) ?? 'No payout details yet. Ask the publisher to add them from their reply link.'}</div>
+            </div>
+            {p.details && p.eligible > 0 && (
               <div className="inline-form">
                 <input aria-label={`Transaction reference for ${p.domain}`} placeholder="Bank / PayPal transaction reference" value={refs[p.domain] ?? ''} onChange={(e) => setRefs((r) => ({ ...r, [p.domain]: e.target.value }))} />
-                <button className="btn btn-primary" disabled={(refs[p.domain] ?? '').trim().length < 3} onClick={() => void paid(p)}>Mark paid</button>
+                <button className="btn btn-primary" disabled={(refs[p.domain] ?? '').trim().length < 3} onClick={() => void paid(p)}>Mark paid ({money(p.eligible, p.currency)})</button>
               </div>
             )}
           </div>

@@ -113,6 +113,8 @@ const EnvSchema = z.object({
   SEND_RATE_PER_SECOND: z.coerce.number().int().min(1).default(5),
   /** HMAC secret for provider webhooks. */
   WEBHOOK_SECRET: z.string().min(16).default(DEV_WEBHOOK_SECRET),
+  /** Optional Bearer token for Brevo delivery (`POST /api/webhooks/brevo/events`) and inbound (`POST /api/webhooks/brevo/inbound`) webhooks. */
+  BREVO_WEBHOOK_TOKEN: optionalString.refine((v) => v === undefined || v.length >= 16, 'BREVO_WEBHOOK_TOKEN must be at least 16 characters'),
 
   /** E2E ONLY: serve canned pages and the verification token instead of fetching the internet. Refused in production. */
   FETCH_FIXTURES: z.enum(['true', 'false']).default('false'),
@@ -127,6 +129,12 @@ const EnvSchema = z.object({
   // Marketplace
   /** Domain whose mailbox receives publisher replies (order+<id>@this). Defaults to SENDING_DOMAIN. Needs an inbound-mail provider that POSTs to /api/webhooks/inbound-email. */
   INBOUND_DOMAIN: optionalString,
+  /** Optional single mailbox (e.g. `linktuno.outreach@gmail.com`) used with `+order-<id>` sub-addressing when a custom `INBOUND_DOMAIN` is not yet configured. */
+  REPLY_TO_EMAIL: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() !== '' ? v.trim() : undefined))
+    .refine((v) => v === undefined || z.string().email().safeParse(v).success, 'REPLY_TO_EMAIL must be a valid email address'),
   /** Shown in every outreach email (who is writing, and a postal address, as the law requires). */
   PLATFORM_NAME: z.string().default('Linktuno'),
   PLATFORM_ADDRESS: z.string().default('Appic Softwares, India'),
@@ -134,8 +142,17 @@ const EnvSchema = z.object({
   /** Sites a signed-in free account can see/order per analysis (paid plans see all). */
   FREE_SITE_LIMIT: z.coerce.number().int().min(1).max(1000).default(12),
   FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(2000),
-  /** Minimum fee for a paid placement, minor units (20000 = INR 200.00). */
+  /** Minimum fee for a paid INR placement, minor units (20000 = INR 200.00). */
   MIN_FEE_MINOR: z.coerce.number().int().min(0).default(20_000),
+  /** Minimum fee for a paid USD placement, minor units (500 = USD 5.00). */
+  MIN_FEE_USD_MINOR: z.coerce.number().int().min(0).default(500),
+  /** Optional maximum fee caps in minor units (0 = uncapped) to reduce high-ticket disintermediation. */
+  MAX_FEE_INR_MINOR: z.coerce.number().int().min(0).default(500_000),
+  MAX_FEE_USD_MINOR: z.coerce.number().int().min(0).default(10_000),
+  /** Cooling period (days) after release before publisher earnings are eligible for manual payout. */
+  PAYOUT_COOLING_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  /** Post-release live link monitoring guarantee window (days). */
+  LINK_GUARANTEE_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   /** Comma-separated emails that may use the operator endpoints (quotes, publishing, verification). */
   OPERATOR_EMAILS: z.string().default('').transform((v) => v.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
   /** DEMO ONLY: lets a user credit their own wallet without paying. Refused in production. */

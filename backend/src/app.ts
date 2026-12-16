@@ -182,7 +182,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   if (deps.db && catalog) {
     // Marketplace (wallet, orders, operator tools) needs Postgres: money moves in database transactions.
     const pool = deps.db.$client;
-    const orders = new OrderService(pool, { feeBps: config.FEE_BPS, minFee: config.MIN_FEE_MINOR });
+    const orders = new OrderService(pool, {
+      feeBps: config.FEE_BPS,
+      minFee: config.MIN_FEE_MINOR,
+      minFeeByCurrency: { INR: config.MIN_FEE_MINOR, USD: config.MIN_FEE_USD_MINOR },
+      maxFeeByCurrency: {
+        ...(config.MAX_FEE_INR_MINOR > 0 ? { INR: config.MAX_FEE_INR_MINOR } : {}),
+        ...(config.MAX_FEE_USD_MINOR > 0 ? { USD: config.MAX_FEE_USD_MINOR } : {}),
+      },
+    });
     const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
     registerMarketplaceRoutes(app, {
       auth, config, store, accounts, orders, providers, spend, siteLimitFor,
@@ -197,7 +205,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         }
       }),
     });
-    const payouts = new PayoutService(pool, new PgLedgerRepo(pool), createCipher(config));
+    const payouts = new PayoutService(pool, new PgLedgerRepo(pool), createCipher(config), config.PAYOUT_COOLING_DAYS);
     registerOutreachRoutes(app, { auth, config, outreach, payouts });
     registerPayoutRoutes(app, { auth, config, payouts });
     onUnmatchedEvent = (ev) => outreach.recordDelivery(ev.messageId, ev.type);

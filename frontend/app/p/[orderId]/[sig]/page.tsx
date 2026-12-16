@@ -13,7 +13,7 @@ import {
 function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; onFile: boolean }) {
   const [saved, setSaved] = useState(onFile);
   const [method, setMethod] = useState<'bank' | 'paypal'>('bank');
-  const [f, setF] = useState({ accountHolder: '', bankName: '', accountNumber: '', routingCode: '', country: '', paypalEmail: '' });
+  const [f, setF] = useState({ accountHolder: '', bankName: '', accountNumber: '', routingCode: '', country: '', paypalEmail: '', pan: '', gstin: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((p) => ({ ...p, [k]: e.target.value }));
@@ -22,13 +22,17 @@ function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; on
     e.preventDefault();
     setBusy(true);
     setErr(null);
+    const tax = {
+      ...(f.pan.trim() ? { pan: f.pan.trim().toUpperCase() } : {}),
+      ...(f.gstin.trim() ? { gstin: f.gstin.trim().toUpperCase() } : {}),
+    };
     try {
       await savePublisherPayout(
         orderId,
         sig,
         method === 'bank'
-          ? { method, accountHolder: f.accountHolder, bankName: f.bankName, accountNumber: f.accountNumber, routingCode: f.routingCode, country: f.country }
-          : { method, paypalEmail: f.paypalEmail },
+          ? { method, accountHolder: f.accountHolder, bankName: f.bankName, accountNumber: f.accountNumber, routingCode: f.routingCode, country: f.country, ...tax }
+          : { method, paypalEmail: f.paypalEmail, ...tax },
       );
       setSaved(true);
     } catch (x) {
@@ -48,7 +52,7 @@ function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; on
   return (
     <section className="card glass" style={{ marginTop: 16 }}>
       <h2>Where should we send your payment?</h2>
-      <p className="sub">Add your bank or PayPal details once. They are stored encrypted and used only to pay you after a link is verified live.</p>
+      <p className="sub">Add your bank or PayPal details once. They are stored encrypted and released only after the 7-day link verification cooling period.</p>
       <form onSubmit={save}>
         <div className="seg" role="group" aria-label="Payout method" style={{ marginBottom: 12 }}>
           <button type="button" className={method === 'bank' ? 'on' : ''} aria-pressed={method === 'bank'} onClick={() => setMethod('bank')}>Bank account</button>
@@ -65,6 +69,8 @@ function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; on
         ) : (
           <label className="field"><span>PayPal email</span><input required type="email" value={f.paypalEmail} onChange={set('paypalEmail')} /></label>
         )}
+        <label className="field"><span>PAN (optional, India TDS compliance)</span><input maxLength={10} placeholder="ABCDE1234F" value={f.pan} onChange={set('pan')} /></label>
+        <label className="field"><span>GSTIN (optional, GST registered publishers)</span><input maxLength={15} placeholder="22ABCDE1234F1Z5" value={f.gstin} onChange={set('gstin')} /></label>
         {err && <div className="hint error" role="alert" style={{ margin: '10px 0' }}>{err}</div>}
         <button className="btn btn-primary" disabled={busy}>Save payout details</button>
       </form>

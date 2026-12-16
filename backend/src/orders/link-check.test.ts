@@ -34,4 +34,14 @@ describe('link checker', () => {
     expect(await withAnchor(page('<a href="https://mine.com/page">click here</a>'), 'mobile app')).toBe(false);
     expect(await withAnchor(page('<a href="https://mine.com/page">click here</a>'), '')).toBe(true);
   });
+
+  it('allows rel="sponsored" for paid placements when allowSponsored is true, while still blocking nofollow/ugc/noindex', async () => {
+    const checkPaid = (body: string) =>
+      createLinkChecker(fakeFetcher({ status: 200, body }))('https://pub.com/post', 'https://mine.com/page', null, { allowSponsored: true });
+    expect(await checkPaid(page('<a rel="sponsored" href="https://mine.com/page">x</a>'))).toBe(true);
+    expect(await checkPaid(page('<a rel="noopener sponsored" href="https://mine.com/page">x</a>'))).toBe(true);
+    expect(await checkPaid(page('<a rel="nofollow" href="https://mine.com/page">x</a>'))).toBe(false);
+    expect(await checkPaid(page('<a rel="ugc" href="https://mine.com/page">x</a>'))).toBe(false);
+    expect(await checkPaid(page('<a rel="sponsored" href="https://mine.com/page">x</a>', '<meta name="robots" content="noindex">'))).toBe(false);
+  });
 });

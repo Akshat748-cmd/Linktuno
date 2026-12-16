@@ -129,4 +129,31 @@ describe.skipIf(!postgresAvailable())('OrderService (Postgres)', () => {
     await w.svc.approve(o.id, w.userId);
     await expect(w.svc.markPublished(o.id, 'javascript:alert(1)')).rejects.toMatchObject({ code: 'BAD_INPUT' });
   });
+
+  it('uses currency-specific floor/cap when quoting USD vs INR orders and allows rel="sponsored" only for paid orders', async () => {
+    const w = await world(0);
+    const usdSvc = new OrderService(w.pool, {
+      feeBps: 2000,
+      minFee: 20_000,
+      minFeeByCurrency: { INR: 20_000, USD: 500 },
+      maxFeeByCurrency: { INR: 500_000, USD: 10_000 },
+    });
+    const usdOrder = await usdSvc.create({ userId: w.userId, domain: w.domain, currency: 'USD', kind: 'paid', targetUrl: 'https://mine.com/page' });
+    await usdSvc.contacted(usdOrder.id);
+    const usdQuoted = await usdSvc.recordQuote(usdOrder.id, 1_000);
+    expect(usdQuoted).toMatchObject({ publisherPrice: 1_000, fee: 500, total: 1_500 });
+
+    // Free order verification rejects sponsored links (allowSponsored: false); paid allows it (allowSponsored: true)
+    const freeOrder = await usdSvc.create({ userId: w.userId, domain: 'free-pub.com', kind: 'free', targetUrl: 'https://mine.com/free' });
+    await usdSvc.contacted(freeOrder.id);
+    await usdSvc.recordQuote(freeOrder.id, 0);
+    await usdSvc.approve(freeOrder.id, w.userId);
+    await usdSvc.markPublished(freeOrder.id, 'https://free-pub.com/post');
+    const seenOpts: boolean[] = [];
+    await usdSvc.verifyAndRelease(freeOrder.id, async (_l, _t, _a, opts) => {
+      seenOpts.push(Boolean(opts?.allowSponsored));
+      return true;
+    });
+    expect(seenOpts).toEqual([false]);
+  });
 });

@@ -215,7 +215,7 @@ describe.skipIf(!enabled)('BullMQ worker [postgres + redis]', () => {
       await w.start();
       await w.start();
       const ids = (await w.queues.maintenance.getJobSchedulers()).map((s) => s.key ?? s.id).sort();
-      expect(ids).toEqual(['domain-recheck', 'reap-sending', 'retention-purge']);
+      expect(ids).toEqual(['domain-recheck', 'link-durability-recheck', 'reap-sending', 'retention-purge']);
     } finally {
       await w.close();
     }

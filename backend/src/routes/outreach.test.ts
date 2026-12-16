@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { setup, postgresAvailable } from '../testing/harness';
 import { addReadyUser, siteFetcher, type Site } from '../testing/ready';
-import { replySig, unsubscribeSig } from '../orders/outreach';
+import { orderIdFromAddress, replySig, unsubscribeSig } from '../orders/outreach';
 import { signInbound } from './outreach';
 import { signWebhook } from './sending';
 
@@ -33,6 +33,9 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     expect(m.text).toContain('on behalf of mysite.com');
     expect(m.text).toContain('https://mysite.com/landing');
     expect(m.text).toMatch(/opt out here/i);
+    expect(m.html).toBeTruthy();
+    expect(m.html).toContain(`/p/${id}/`);
+    expect(m.html).toContain('Respond in 1 Click');
     expect(m.headers['List-Unsubscribe']).toContain(`/api/outreach/unsubscribe/${id}/`);
     expect((await w.r.user.get(`/api/orders/${id}`)).json()).toMatchObject({ order: { status: 'contacted' } });
   });
@@ -134,5 +137,81 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     expect(sentMail(w).length).toBe(mailCountBefore);
     const secondOrder = (await w.r.user.get(`/api/orders/${id2}`)).json();
     expect(secondOrder.order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
+  });
+
+  it('supports Gmail +order-<uuid> Reply-To via REPLY_TO_EMAIL and extracts order ids from both formats', async () => {
+    const w = await world({ REPLY_TO_EMAIL: 'linktuno.app@gmail.com' });
+    const before = sentMail(w).length;
+    const id = await place(w);
+    await w.h.sendIdle();
+    const mail = sentMail(w).slice(before)[0]!;
+    expect(mail.replyTo).toBe(`linktuno.app+order-${id}@gmail.com`);
+    expect(orderIdFromAddress(`order+${id}@mail.linktuno.com`)).toBe(id);
+    expect(orderIdFromAddress(`linktuno.app+order-${id}@gmail.com`)).toBe(id);
+    expect(orderIdFromAddress('plain@gmail.com')).toBeNull();
+  });
+
+  it('handles Brevo transactional delivery webhooks (/api/webhooks/brevo/events)', async () => {
+    // Unconfigured: 404
+    const unconfigured = await world();
+    expect((await unconfigured.h.app.inject({ method: 'POST', url: '/api/webhooks/brevo/events', payload: {} })).statusCode).toBe(404);
+
+    const token = 'brevo-webhook-secret-token-1234';
+    const w = await world({ BREVO_WEBHOOK_TOKEN: token });
+    const id = await place(w);
+    const pool = w.h.db!.pool;
+    const msgId = ((await pool.query('select provider_message_id as m from order_messages where order_id = $1', [id])).rows[0] as { m: string }).m;
+
+    const sendEvent = (payload: Record<string, unknown>, auth = `Bearer ${token}`) =>
+      w.h.app.inject({ method: 'POST', url: '/api/webhooks/brevo/events', headers: { authorization: auth }, payload });
+
+    expect((await sendEvent({ event: 'delivered', 'message-id': msgId }, 'Bearer wrong')).statusCode).toBe(401);
+    expect((await sendEvent({ event: 'opened', 'message-id': msgId })).json()).toEqual({ ok: true, ignored: true });
+
+    const bounceRes = await sendEvent({ event: 'hard_bounce', 'message-id': msgId, id: 901 });
+    expect(bounceRes.statusCode).toBe(200);
+    expect(bounceRes.json()).toEqual({ ok: true, processed: 1, duplicate: false });
+
+    const detail = (await w.r.user.get(`/api/orders/${id}`)).json() as { events: { note: string | null }[] };
+    expect(detail.events.some((e) => /bounced/.test(e.note ?? ''))).toBe(true);
+
+    // Same publisher is now suppressed on a subsequent order
+    const before = sentMail(w).length;
+    await place(w);
+    expect(sentMail(w).length).toBe(before);
+  });
+
+  it('handles Brevo inbound parsing webhooks (/api/webhooks/brevo/inbound) idempotently', async () => {
+    const token = 'brevo-webhook-secret-token-1234';
+    const w = await world({ BREVO_WEBHOOK_TOKEN: token, REPLY_TO_EMAIL: 'linktuno.app@gmail.com' });
+    const id = await place(w);
+
+    const payload = {
+      items: [
+        {
+          Uuid: 'brevo-in-1',
+          Subject: 'Re: Sponsored post enquiry',
+          From: { Address: 'editor@pub.example', Name: 'Site Editor' },
+          To: [{ Address: `linktuno.app+order-${id}@gmail.com` }],
+          ExtractedMarkdownMessage: 'Our rate is ₹4,000 INR.',
+        },
+      ],
+    };
+
+    const post = (auth = `Bearer ${token}`) =>
+      w.h.app.inject({ method: 'POST', url: '/api/webhooks/brevo/inbound', headers: { authorization: auth }, payload });
+
+    expect((await post('Bearer wrong')).statusCode).toBe(401);
+    const ok1 = await post();
+    expect(ok1.statusCode).toBe(200);
+    expect(ok1.json()).toEqual({ ok: true, stored: 1 });
+    // Replay stores 1 row idempotently
+    expect((await post()).statusCode).toBe(200);
+
+    const { rows } = await w.h.db!.pool.query<{ n: number; body: string }>(
+      "select count(*)::int as n, max(body) as body from order_messages where order_id = $1 and direction = 'in'",
+      [id],
+    );
+    expect(rows[0]).toMatchObject({ n: 1, body: 'Our rate is ₹4,000 INR.' });
   });
 });

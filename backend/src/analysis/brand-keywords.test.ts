@@ -13,3 +13,10 @@ describe('withoutBrand', () => {
     expect(AnalysisPipeline.withoutBrand(['ai tools', 'ai news'], 'ai.com')).toEqual(['ai tools', 'ai news']);
   });
 });
+
+describe('withoutBrand with the business name from the page title', () => {
+  it('drops the written-out business name that the domain does not contain', () => {
+    const out = AnalysisPipeline.withoutBrand(['ashish memorial public school', 'best school in hindaun city', 'ashish memorial school hindaun'], 'ampsschool.in', 'Ashish Memorial Public School (AMPS)');
+    expect(out).toEqual(['best school in hindaun city', 'ashish memorial school hindaun']);
+  });
+});

@@ -13,6 +13,7 @@ import type { Config } from '../config';
 import type { AnalysisStore } from '../store';
 import { toCampaignView } from './campaigns';
 import { resolveSessionUser } from './auth';
+import { bearerMatches } from './outreach';
 
 /** Hands freshly reserved recipients to a sender. Queue mode: a no-op (the outbox relay does it). Inline: runs them. */
 export interface SendDispatcher {
@@ -56,6 +57,24 @@ const WebhookBody = z.object({
     .min(1)
     .max(500),
 });
+
+const BrevoEventBody = z.object({
+  event: z.string().min(1).max(60),
+  'message-id': z.string().min(1).max(500),
+  id: z.union([z.number(), z.string()]).optional(),
+  ts_event: z.number().optional(),
+});
+
+const BREVO_EVENT_MAP: Record<string, EmailEventType> = {
+  delivered: 'delivered',
+  hard_bounce: 'bounce_hard',
+  invalid_email: 'bounce_hard',
+  blocked: 'bounce_hard',
+  soft_bounce: 'bounce_soft',
+  deferred: 'bounce_soft',
+  spam: 'complaint',
+  complaint: 'complaint',
+};
 
 export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDeps): void {
   const { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox, log, onUnmatchedEvent } = deps;
@@ -110,6 +129,19 @@ export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDe
     return { ok: true };
   });
 
+  async function processDeliveryEvents(events: Array<{ id: string; type: EmailEventType; messageId: string; raw: unknown }>) {
+    let processed = 0;
+    const affected = new Set<string>();
+    for (const ev of events) {
+      const r = await campaigns.recordEvent({ providerEventId: ev.id, providerMessageId: ev.messageId, type: ev.type, raw: ev.raw });
+      if (r.fresh) processed += 1;
+      if (r.fresh && r.userId) affected.add(r.userId);
+      if (r.fresh && !r.userId && onUnmatchedEvent) await onUnmatchedEvent({ messageId: ev.messageId, type: ev.type });
+    }
+    for (const userId of affected) await evaluateUserHealth({ campaigns, accounts, log: { ...log, error: log.warn } }, userId);
+    return processed;
+  }
+
   // ───────── provider webhook: HMAC-signed, idempotent, monotonic ─────────
   void app.register(async (scope) => {
     // Signature is computed over the exact bytes, so this scope keeps the raw body.
@@ -135,16 +167,29 @@ export function registerSendingRoutes(app: FastifyInstance, deps: SendingRouteDe
       const parsed = WebhookBody.safeParse(json);
       if (!parsed.success) return reply.code(400).send(err('BAD_REQUEST', 'Invalid event payload.'));
 
-      let processed = 0;
-      const affected = new Set<string>();
-      for (const ev of parsed.data.events) {
-        const r = await campaigns.recordEvent({ providerEventId: ev.id, providerMessageId: ev.messageId, type: ev.type as EmailEventType, raw: ev });
-        if (r.fresh) processed += 1;
-        if (r.fresh && r.userId) affected.add(r.userId);
-        if (r.fresh && !r.userId && onUnmatchedEvent) await onUnmatchedEvent({ messageId: ev.messageId, type: ev.type as EmailEventType });
-      }
-      for (const userId of affected) await evaluateUserHealth({ campaigns, accounts, log: { ...log, error: log.warn } }, userId);
+      const processed = await processDeliveryEvents(
+        parsed.data.events.map((ev) => ({ id: ev.id, type: ev.type as EmailEventType, messageId: ev.messageId, raw: ev })),
+      );
       return { ok: true, processed, duplicates: parsed.data.events.length - processed };
     });
+  });
+
+  // Brevo transactional delivery webhook (standard JSON body, Bearer token auth).
+  app.post('/api/webhooks/brevo/events', async (req, reply) => {
+    if (!config.BREVO_WEBHOOK_TOKEN) return reply.code(404).send(err('NOT_FOUND', 'Brevo events webhook is not configured.'));
+    if (!bearerMatches(req.headers.authorization, config.BREVO_WEBHOOK_TOKEN)) {
+      return reply.code(401).send(err('BAD_SIGNATURE', 'Invalid webhook token.'));
+    }
+    const parsed = BrevoEventBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send(err('BAD_REQUEST', 'Invalid Brevo event payload.'));
+
+    const eventName = parsed.data.event.toLowerCase();
+    const mapped = BREVO_EVENT_MAP[eventName];
+    if (!mapped) return { ok: true, ignored: true };
+
+    const messageId = parsed.data['message-id'];
+    const providerEventId = `brevo:${eventName}:${parsed.data.id ?? parsed.data.ts_event ?? messageId}`;
+    const processed = await processDeliveryEvents([{ id: providerEventId, type: mapped, messageId, raw: parsed.data }]);
+    return { ok: true, processed, duplicate: processed === 0 };
   });
 }

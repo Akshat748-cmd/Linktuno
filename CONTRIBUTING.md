@@ -6,10 +6,11 @@ Docs index: [docs/README.md](docs/README.md). Read [docs/11-ROADMAP.md](docs/11-
 ```bash
 npm install
 cp .env.example .env
-npm run dev          # api :4000, web :3000
+docker compose up -d     # Postgres (:5432), Redis (:6379), Mailpit (:8025)
+npm run dev              # api :4000 (+ worker in JOB_MODE=queue), web :3000
 npm run lint && npm run typecheck && npm test && npm run build
 ```
-Node ≥ 20. After Phase 2: `docker compose up -d` for Postgres/Redis.
+Node ≥ 20. If `DATABASE_URL` / `REDIS_URL` are omitted locally, `backend` falls back to in-memory stores for fast UI dev (`JOB_MODE=inline`).
 
 ## Repository rules
 | Rule | Why |

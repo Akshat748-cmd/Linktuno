@@ -39,7 +39,9 @@ export function registerPayoutRoutes(app: FastifyInstance, deps: { auth: Auth; c
     try {
       return { ok: true, ...(await payouts.markPaid(p.data)) };
     } catch (e) {
-      if (e instanceof PayoutError) return reply.code(e.code === 'NOT_FOUND' ? 404 : 400).send(err(e.code, e.message));
+      if (e instanceof PayoutError) {
+        return reply.code(e.code === 'NOT_FOUND' ? 404 : 400).send(err(e.code, e.message));
+      }
       throw e;
     }
   });

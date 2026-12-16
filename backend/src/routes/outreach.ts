@@ -1,11 +1,11 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { ApiErrorBody } from '@linktuno/shared-types';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Auth } from '../auth/create-auth';
 import type { Config } from '../config';
 import { OrderError } from '../orders/order-service';
-import { replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
+import { orderIdFromAddress, replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
 import { PayoutDetailsInput, PayoutError, type PayoutService } from '../payouts/service';
 import { toOrderView } from './marketplace';
 import { resolveSessionUser } from './auth';
@@ -40,6 +40,32 @@ const PublisherReplyBody = z.discriminatedUnion('action', [
 ]);
 
 export const signInbound = (secret: string, ts: number, raw: string | Buffer) => createHmac('sha256', secret).update(`inbound.${ts}.`).update(raw).digest('hex');
+
+/** Constant-time Bearer token comparison using SHA-256 digests so buffer lengths always match. */
+export function bearerMatches(header: string | undefined, secret: string): boolean {
+  const m = /^Bearer\s+(.+)$/i.exec(header?.trim() ?? '');
+  if (!m?.[1]) return false;
+  const a = createHash('sha256').update(m[1]).digest();
+  const b = createHash('sha256').update(secret).digest();
+  return timingSafeEqual(a, b);
+}
+
+const BrevoInboundBody = z.object({
+  items: z
+    .array(
+      z.object({
+        Uuid: z.string().min(1).max(200).optional(),
+        MessageId: z.string().min(1).max(200).optional(),
+        Subject: z.string().max(500).optional(),
+        From: z.object({ Address: z.string().min(3).max(500), Name: z.string().max(200).optional() }).optional(),
+        To: z.array(z.object({ Address: z.string().min(3).max(500) })).optional(),
+        RawTextBody: z.string().max(100_000).optional(),
+        ExtractedMarkdownMessage: z.string().max(100_000).optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+});
 
 export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth; config: Config; outreach: OutreachService; payouts?: PayoutService }): void {
   const { auth, config, outreach, payouts } = deps;
@@ -146,5 +172,28 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
       const stored = await outreach.recordReply(parsed.data);
       return { ok: true, stored };
     });
+  });
+
+  // Brevo Inbound Parsing webhook (standard JSON body, Bearer token auth).
+  app.post('/api/webhooks/brevo/inbound', async (req, reply) => {
+    if (!config.BREVO_WEBHOOK_TOKEN) return reply.code(404).send(err('NOT_FOUND', 'Brevo inbound webhook is not configured.'));
+    if (!bearerMatches(req.headers.authorization, config.BREVO_WEBHOOK_TOKEN)) {
+      return reply.code(401).send(err('BAD_SIGNATURE', 'Invalid webhook token.'));
+    }
+    const parsed = BrevoInboundBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send(err('BAD_REQUEST', 'Invalid Brevo inbound payload.'));
+
+    let stored = 0;
+    for (const item of parsed.data.items) {
+      const id = item.Uuid ?? item.MessageId;
+      const to = item.To?.find((x) => orderIdFromAddress(x.Address))?.Address ?? item.To?.[0]?.Address;
+      const from = item.From?.Name ? `${item.From.Name} <${item.From.Address}>` : item.From?.Address;
+      const text = item.ExtractedMarkdownMessage ?? item.RawTextBody ?? '';
+      if (!id || !to || !from) continue;
+      if (await outreach.recordReply({ id, to, from, subject: item.Subject ?? '', text })) {
+        stored += 1;
+      }
+    }
+    return { ok: true, stored };
   });
 }

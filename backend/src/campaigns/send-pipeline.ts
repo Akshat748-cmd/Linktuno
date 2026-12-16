@@ -101,7 +101,11 @@ export class SendPipeline {
   }
 }
 
-/** Auto-suspend a user whose sending hurts reputation: complaints > 0.3% or hard bounces > 5% (needs >= 20 sent). */
+/** Auto-suspend sender thresholds enforcing operational targets (< 2% hard bounces and < 0.1% complaints). */
+export const MAX_HARD_BOUNCE_RATE = 0.025; // 2.5% (tightened from 5%)
+export const MAX_COMPLAINT_RATE = 0.002;   // 0.2% (tightened from 0.3%)
+
+/** Auto-suspend a user whose sending hurts reputation: complaints > 0.2% or hard bounces > 2.5% (needs >= 20 sent). */
 export async function evaluateUserHealth(
   deps: { campaigns: CampaignStore; accounts: AccountStore; log: Log },
   userId: string,
@@ -109,7 +113,7 @@ export async function evaluateUserHealth(
 ): Promise<boolean> {
   const h = await deps.campaigns.userHealth(userId, new Date(now.getTime() - 30 * 86_400_000));
   if (h.sent < 20) return false;
-  if (h.complaints / h.sent > 0.003 || h.hardBounces / h.sent > 0.05) {
+  if (h.complaints / h.sent > MAX_COMPLAINT_RATE || h.hardBounces / h.sent > MAX_HARD_BOUNCE_RATE) {
     await deps.accounts.suspendSending(userId, now);
     deps.log.warn({ userId, ...h }, 'sending suspended automatically (complaint/bounce threshold)');
     return true;

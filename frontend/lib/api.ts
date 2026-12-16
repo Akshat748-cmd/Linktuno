@@ -224,9 +224,17 @@ export interface PublisherReplyCardView {
 }
 
 export type PayoutDetailsBody =
-  | { method: 'bank'; accountHolder: string; bankName: string; accountNumber: string; routingCode: string; country: string }
-  | { method: 'paypal'; paypalEmail: string };
-export interface PayableView { domain: string; currency: 'INR' | 'USD'; owed: number; details: PayoutDetailsBody | null }
+  | { method: 'bank'; accountHolder: string; bankName: string; accountNumber: string; routingCode: string; country: string; pan?: string; gstin?: string }
+  | { method: 'paypal'; paypalEmail: string; pan?: string; gstin?: string };
+export interface PayableView {
+  domain: string;
+  currency: 'INR' | 'USD';
+  owed: number;
+  cooling: number;
+  eligible: number;
+  nextEligibleAt: string | null;
+  details: PayoutDetailsBody | null;
+}
 
 export const getTopicIdeas = (analysisId: string) =>
   request<{ topics: string[] }>(`/api/analyses/${analysisId}/topic-ideas`, json({}));

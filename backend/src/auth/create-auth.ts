@@ -3,6 +3,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import type { Config } from '../config';
+import { renderResetPasswordEmail, renderVerifyEmail } from '../infra/email-templates';
 import type { Mailer } from '../infra/mailer';
 import { hashPassword, verifyPassword } from './password';
 
@@ -62,11 +63,12 @@ export function createAuth({ config, db, mailer }: CreateAuthDeps) {
       resetPasswordTokenExpiresIn: 60 * 60,
       password: { hash: hashPassword, verify: verifyPassword },
       sendResetPassword: async ({ user, url }) => {
-        await mailer.send({
-          to: user.email,
-          subject: 'Reset your Linktuno password',
-          text: `Someone asked to reset the password for this account.\n\nChoose a new password (link valid for 1 hour):\n${url}\n\nIf this wasn't you, ignore this email: your password stays the same.`,
+        const rendered = renderResetPasswordEmail({
+          appName: config.PLATFORM_NAME,
+          resetUrl: url,
+          supportEmail: config.SUPPORT_EMAIL,
         });
+        await mailer.send({ to: user.email, ...rendered });
       },
     },
 
@@ -75,11 +77,12 @@ export function createAuth({ config, db, mailer }: CreateAuthDeps) {
       autoSignInAfterVerification: true,
       expiresIn: 24 * 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
-        await mailer.send({
-          to: user.email,
-          subject: 'Confirm your email for Linktuno',
-          text: `Welcome to Linktuno.\n\nConfirm your email address (link valid for 24 hours):\n${url}\n\nVerified email is required before you can send outreach.`,
+        const rendered = renderVerifyEmail({
+          appName: config.PLATFORM_NAME,
+          verifyUrl: url,
+          supportEmail: config.SUPPORT_EMAIL,
         });
+        await mailer.send({ to: user.email, ...rendered });
       },
     },
 

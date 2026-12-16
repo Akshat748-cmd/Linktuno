@@ -69,17 +69,25 @@ export class MockCaptchaProvider implements CaptchaProvider {
 
 /** Records messages in memory. Never touches the network. */
 export class MockEmailProvider implements EmailProvider {
-  readonly sent: Array<{ to: string; subject: string; text: string; replyTo: string; headers: Record<string, string>; idempotencyKey: string }> = [];
+  readonly sent: Array<{ to: string; subject: string; text: string; html?: string; replyTo: string; headers: Record<string, string>; idempotencyKey: string }> = [];
   /** Test hook: make the next N sends throw (provider outage). */
   failNext = 0;
-  async send(msg: { to: string; subject: string; text?: string; replyTo?: string; headers?: Record<string, string> }, opts: { idempotencyKey: string }) {
+  async send(msg: { to: string; subject: string; text?: string; html?: string; replyTo?: string; headers?: Record<string, string> }, opts: { idempotencyKey: string }) {
     if (this.failNext > 0) {
       this.failNext -= 1;
       throw new Error('provider unavailable');
     }
     // Idempotent like a real provider: the same key never produces a second message.
     if (!this.sent.some((m) => m.idempotencyKey === opts.idempotencyKey)) {
-      this.sent.push({ to: msg.to, subject: msg.subject, text: msg.text ?? '', replyTo: msg.replyTo ?? '', headers: msg.headers ?? {}, idempotencyKey: opts.idempotencyKey });
+      this.sent.push({
+        to: msg.to,
+        subject: msg.subject,
+        text: msg.text ?? '',
+        ...(msg.html ? { html: msg.html } : {}),
+        replyTo: msg.replyTo ?? '',
+        headers: msg.headers ?? {},
+        idempotencyKey: opts.idempotencyKey,
+      });
     }
     return { messageId: `mock-${opts.idempotencyKey}` };
   }

@@ -4,12 +4,29 @@ import { replySig } from '../orders/outreach';
 import { postgresAvailable, setup } from '../testing/harness';
 import { addReadyUser, siteFetcher, type Site } from '../testing/ready';
 
-const BANK = { method: 'bank', accountHolder: 'Pub Media Pvt Ltd', bankName: 'Example Bank', accountNumber: '123456789012', routingCode: 'EXMP0001234', country: 'India' };
+const BANK = {
+  method: 'bank',
+  accountHolder: 'Pub Media Pvt Ltd',
+  bankName: 'Example Bank',
+  accountNumber: '123456789012',
+  routingCode: 'EXMP0001234',
+  country: 'India',
+  pan: 'ABCDE1234F',
+  gstin: '27ABCDE1234F1Z5',
+};
 
 describe.skipIf(!postgresAvailable())('manual publisher payouts (Postgres)', () => {
   async function world() {
     const site: Site = { tokens: {} };
-    const h = await setup('postgres', { fetcher: siteFetcher(site), config: { OPERATOR_EMAILS: 'ops@example.com' } });
+    const base = siteFetcher(site);
+    const fetcher: typeof base = async (url, o) => {
+      if (url.startsWith('https://pub.example/')) {
+        const body = '<html><body><a href="https://mysite.com/landing">landing</a></body></html>';
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: Buffer.from(body), text: () => body, finalUrl: url, redirects: 0 };
+      }
+      return base(url, o);
+    };
+    const h = await setup('postgres', { fetcher, config: { WALLET_DEMO_TOPUP: 'true', OPERATOR_EMAILS: 'ops@example.com' } });
     const r = await addReadyUser(h, site, `cust-${randomUUID().slice(0, 6)}@example.com`);
     const ops = await h.signup('ops@example.com');
     await h.verifyEmail(ops, 'ops@example.com');
@@ -38,8 +55,15 @@ describe.skipIf(!postgresAvailable())('manual publisher payouts (Postgres)', () 
     // The publisher is owed money (as after a released order).
     await pool.query("insert into ledger_balances (account, currency, balance) values ($1,'INR',500000)", [`publisher:${card0.domain}:payable`]);
     expect((await w.r.user.get('/api/operator/payouts')).statusCode).toBe(403);
-    const list = (await w.ops.get('/api/operator/payouts')).json() as { payables: { domain: string; owed: number; details: { method: string; accountNumber: string } | null }[] };
-    expect(list.payables.find((p) => p.domain === card0.domain)).toMatchObject({ owed: 500_000, details: { method: 'bank', accountNumber: '123456789012' } });
+    const list = (await w.ops.get('/api/operator/payouts')).json() as {
+      payables: { domain: string; owed: number; cooling: number; eligible: number; details: { method: string; accountNumber: string; pan?: string; gstin?: string } | null }[];
+    };
+    expect(list.payables.find((p) => p.domain === card0.domain)).toMatchObject({
+      owed: 500_000,
+      cooling: 0,
+      eligible: 500_000,
+      details: { method: 'bank', accountNumber: '123456789012', pan: 'ABCDE1234F', gstin: '27ABCDE1234F1Z5' },
+    });
 
     const pay = (amount: number, reference: string) => w.ops.post('/api/operator/payouts/paid', { domain: card0.domain, amount, reference });
     expect((await pay(600_000, 'UTR-1')).statusCode).toBe(400); // more than owed
@@ -47,6 +71,36 @@ describe.skipIf(!postgresAvailable())('manual publisher payouts (Postgres)', () 
     expect((await pay(200_000, 'UTR-1')).json()).toMatchObject({ ok: true, applied: false }); // double click
     const after = (await w.ops.get('/api/operator/payouts')).json() as { payables: { domain: string; owed: number }[] };
     expect(after.payables.find((p) => p.domain === card0.domain)?.owed).toBe(300_000);
+  });
+
+  it('holds newly released publisher earnings inside the 7-day cooling window until aged past 7 days', async () => {
+    const w = await world();
+    const pool = w.h.db!.pool;
+    const domain = (await w.h.newClient().get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { domain: string };
+    await w.h.newClient().post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK);
+
+    // Fund buyer, quote, approve, publish & verify via real ledger release transaction.
+    await w.r.user.post('/api/wallet/top-up', { amount: 500_000 });
+    await w.ops.post(`/api/operator/orders/${w.orderId}/contacted`, {});
+    await w.ops.post(`/api/operator/orders/${w.orderId}/quote`, { price: 100_000 });
+    await w.r.user.post(`/api/orders/${w.orderId}/approve`, {});
+    await w.ops.post(`/api/operator/orders/${w.orderId}/published`, { liveUrl: 'https://pub.example/post' });
+    await w.ops.post(`/api/operator/orders/${w.orderId}/verify`, {});
+
+    const duringCooling = (await w.ops.get('/api/operator/payouts')).json() as { payables: { domain: string; owed: number; cooling: number; eligible: number; nextEligibleAt: string | null }[] };
+    const row = duringCooling.payables.find((p) => p.domain === domain.domain);
+    expect(row).toMatchObject({ owed: 100_000, cooling: 100_000, eligible: 0 });
+    expect(row?.nextEligibleAt).toBeTruthy();
+
+    const blocked = await w.ops.post('/api/operator/payouts/paid', { domain: domain.domain, amount: 100_000, reference: 'UTR-COOL' });
+    expect(blocked.statusCode).toBe(400);
+    expect(blocked.json()).toMatchObject({ error: { code: 'IN_COOLING' } });
+
+    // Age the release transaction past 7 days and verify payout succeeds.
+    await pool.query("update ledger_transactions set created_at = now() - interval '8 days' where order_id = $1 and kind = 'release'", [w.orderId]);
+    const matured = (await w.ops.get('/api/operator/payouts')).json() as { payables: { domain: string; owed: number; cooling: number; eligible: number }[] };
+    expect(matured.payables.find((p) => p.domain === domain.domain)).toMatchObject({ owed: 100_000, cooling: 0, eligible: 100_000 });
+    expect((await w.ops.post('/api/operator/payouts/paid', { domain: domain.domain, amount: 100_000, reference: 'UTR-MATURE' })).json()).toMatchObject({ ok: true, applied: true });
   });
 
   it('refuses to record a payout for a publisher with no details on file', async () => {

@@ -52,6 +52,7 @@ export interface OutboundEmail {
   replyTo: string;
   subject: string;
   text: string;
+  html?: string;
   headers: Record<string, string>;
 }
 

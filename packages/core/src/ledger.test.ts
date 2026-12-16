@@ -28,6 +28,23 @@ describe('computeQuote', () => {
       expect(q.total).toBe(q.publisherPrice + q.fee);
     }
   });
+  it('supports currency-specific floors (USD $5 vs INR ₹200) and high-ticket caps', () => {
+    const multi: Parameters<typeof computeQuote>[1] = {
+      feeBps: 2000,
+      minFee: 20_000,
+      minFeeByCurrency: { INR: 20_000, USD: 500 },
+      maxFeeByCurrency: { INR: 500_000, USD: 10_000 },
+    };
+    // Small USD order ($10 = 1000 cents) uses the $5 floor (500 cents), NOT $200 (20000 cents)
+    expect(computeQuote(1_000, multi, 'USD')).toEqual({ publisherPrice: 1_000, fee: 500, total: 1_500 });
+    // Large USD order ($1,000 = 100000 cents) caps fee at $100 (10000 cents)
+    expect(computeQuote(100_000, multi, 'USD')).toEqual({ publisherPrice: 100_000, fee: 10_000, total: 110_000 });
+    // Small INR order (₹500 = 50000 paise) still uses ₹200 floor (20000 paise)
+    expect(computeQuote(50_000, multi, 'INR')).toEqual({ publisherPrice: 50_000, fee: 20_000, total: 70_000 });
+    // Large INR order (₹50,000 = 5000000 paise) caps fee at ₹5,000 (500000 paise)
+    expect(computeQuote(5_000_000, multi, 'INR')).toEqual({ publisherPrice: 5_000_000, fee: 500_000, total: 5_500_000 });
+    expect(() => computeQuote(1_000, { feeBps: 2000, minFee: 500, maxFeeByCurrency: { INR: 100 } }, 'INR')).toThrow(LedgerError);
+  });
 });
 
 describe('buildTx', () => {

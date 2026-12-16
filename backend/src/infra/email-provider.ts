@@ -22,6 +22,7 @@ export class SmtpEmailProvider implements EmailProvider {
       replyTo: msg.replyTo,
       subject: msg.subject,
       text: msg.text,
+      ...(msg.html ? { html: msg.html } : {}),
       headers,
       ...(messageId ? { messageId } : {}),
     });
