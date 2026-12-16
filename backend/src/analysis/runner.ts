@@ -3,7 +3,7 @@ import { SafeFetchError, type SafeFetcher } from '@linktuno/net';
 import { SiteProfiler, classifySitesDetailed, detectSiteType, extractKeywords, heuristicKeywords, isTrainingInstitute, passesQuality, type Candidate, type Providers, type SiteClassification, type SiteSummary } from '@linktuno/providers';
 import type { AnalysisErrorCode } from '@linktuno/shared-types';
 import { mapLimit } from './concurrency';
-import { extractSiteSignals, looksJsOnly } from './extract';
+import { extractSiteSignals, looksJsOnly, mergeSignals, pickInfoLinks, type SiteSignals } from './extract';
 import { COST, type SpendTracker } from '../infra/spend';
 import type { AnalysisStore, StoredTarget } from '../store';
 
@@ -153,13 +153,33 @@ export class AnalysisPipeline {
     return kept.length > 0 ? kept : keywords;
   }
 
+  /** Reads up to two more pages that say what the business does (services, products, about) and merges them in. Never throws. */
+  private async withInfoPages(home: SiteSignals, html: string, baseUrl: string): Promise<SiteSignals> {
+    const links = pickInfoLinks(html, baseUrl, 2);
+    if (links.length === 0) return home;
+    const pages = await Promise.all(
+      links.map(async (l) => {
+        try {
+          const r = await this.deps.fetcher(l, { acceptContentTypes: ['text/html', 'application/xhtml+xml'] });
+          return r.status < 400 ? extractSiteSignals(r.text()) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return mergeSignals(home, pages.filter((p): p is SiteSignals => p !== null));
+  }
+
   private async keywordsFor(url: string, known: SiteSummary | null, niche: string, ownDomain?: string): Promise<string[]> {
     const { providers, fetcher, keywordCount = 15 } = this.deps;
     let site = known;
     if (!site) {
       try {
         const res = await fetcher(url, { acceptContentTypes: ['text/html', 'application/xhtml+xml'] });
-        if (res.status < 400) site = extractSiteSignals(res.text());
+        if (res.status < 400) {
+          const home = extractSiteSignals(res.text());
+          site = looksJsOnly(home) ? home : await this.withInfoPages(home, res.text(), res.finalUrl);
+        }
       } catch {
         site = null;
       }
@@ -298,12 +318,12 @@ export class AnalysisPipeline {
           await store.update(id, { status: 'needs_category', niche: null });
           return;
         }
-        summary = signals;
+        summary = await this.withInfoPages(signals, res.text(), res.finalUrl);
         await sleep(stepDelayMs);
 
         // 2. detect niche / category
         await store.update(id, { step: 'detecting_niche' });
-        const corpus = [signals.title, signals.description, ...signals.headings, signals.text].join(' ');
+        const corpus = [summary.title, summary.description, ...summary.headings, summary.text].join(' ');
         category = detectCategory(corpus);
         if (!category) {
           // Park: the user picks one (POST /category) which calls resume().
