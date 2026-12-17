@@ -5,6 +5,7 @@ import type { AnalysisErrorCode } from '@linktuno/shared-types';
 import { mapLimit } from './concurrency';
 import { extractSiteSignals, looksJsOnly, mergeSignals, pickInfoLinks, type SiteSignals } from './extract';
 import { COST, type SpendTracker } from '../infra/spend';
+import type { QuotaAlertService } from '../infra/quota-alerts';
 import type { AnalysisStore, StoredTarget } from '../store';
 
 export const MAX_TARGETS = 40;
@@ -55,6 +56,10 @@ export interface RunnerDeps {
   stepDelayMs: number;
   /** Global provider-spend accounting (daily limit enforced at analysis creation). */
   spend?: SpendTracker;
+  /** Optional free-tier quota threshold alerts (50/75/90%). */
+  quotas?: Pick<QuotaAlertService, 'record'>;
+  /** True when each keyword triggers a separate external SERP query (e.g. SerpApi). */
+  serpCallsPerKeyword?: boolean;
   log: { error: (obj: unknown, msg?: string) => void };
 }
 
@@ -196,7 +201,9 @@ export class AnalysisPipeline {
     if (providers.llm) {
       try {
         await this.deps.spend?.add(COST.llmCall);
-        return AnalysisPipeline.withoutBrand((await extractKeywords(providers.llm, site, { max: keywordCount })).keywords, ownDomain, site.title);
+        const result = AnalysisPipeline.withoutBrand((await extractKeywords(providers.llm, site, { max: keywordCount })).keywords, ownDomain, site.title);
+        await this.deps.quotas?.record('llm', 1);
+        return result;
       } catch (err) {
         this.deps.log.error({ err }, 'keyword extraction failed; using heuristics');
       }
@@ -348,6 +355,9 @@ export class AnalysisPipeline {
       const keywords = providers.serp.needsKeywords ? await this.keywordsFor(analysis.inputUrl, summary, niche, analysis.analysedDomain) : undefined;
       const candidates = await providers.serp.findCompetitors({ niche, category, ownDomain: analysis.analysedDomain, limit: MAX_TARGETS, ...(keywords ? { keywords } : {}) });
       await this.deps.spend?.add(COST.serpQuery);
+      if (!providers.isMock || providers.serp.needsKeywords) {
+        await this.deps.quotas?.record('serp', this.deps.serpCallsPerKeyword ? Math.max(1, keywords?.length ?? 1) : 1);
+      }
       const seen = new Set<string>();
       const unique = candidates.filter((c) => {
         const d = registrableDomain(c.domain) ?? c.domain;
@@ -370,7 +380,8 @@ export class AnalysisPipeline {
       let llmInfo: Map<string, SiteClassification> | null = null;
       if (providers.llm && profiled.length > 0) {
         try {
-          await this.deps.spend?.add(Math.ceil(profiled.length / 30) * COST.llmCall);
+          const llmCount = Math.ceil(profiled.length / 30);
+          await this.deps.spend?.add(llmCount * COST.llmCall);
           llmInfo = await classifySitesDetailed(
             providers.llm,
             { domain: analysis.analysedDomain, niche },
@@ -379,6 +390,7 @@ export class AnalysisPipeline {
               return { domain: c.domain, title: c.title, description: kwHints || c.nicheLabel };
             }),
           );
+          await this.deps.quotas?.record('llm', llmCount);
         } catch (err) {
           this.deps.log.error({ err }, 'site classification failed; using rule-based labels');
         }

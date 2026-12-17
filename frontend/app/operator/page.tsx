@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../components/AuthModal';
-import { ApiError, opAction, opListOrders, opMarkPaid, opMessages, opPayables, type OrderMessageView, type OrderStatus, type OrderView, type PayableView } from '../../lib/api';
+import { ApiError, opAction, opListOrders, opMarkPaid, opMessages, opPayables, opQuotas, opSendTestQuotaAlert, type OrderMessageView, type OrderStatus, type OrderView, type PayableView, type QuotaSnapshotView } from '../../lib/api';
 import { money, STATUS_LABEL } from '../../lib/orders-ui';
 
 const QUEUES: { status: OrderStatus; title: string }[] = [
@@ -164,6 +164,69 @@ export default function OperatorPage() {
         ))}
       </section>
       <Payouts />
+      <Quotas />
     </div>
+  );
+}
+
+function Quotas() {
+  const [snap, setSnap] = useState<QuotaSnapshotView | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setSnap(await opQuotas());
+    } catch {
+      /* page already handles operator access errors */
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function sendTest() {
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await opSendTestQuotaAlert();
+      setNote(`Test alert sent to: ${r.sentTo.join(', ')}`);
+    } catch (e) {
+      setNote(e instanceof ApiError ? e.message : 'Could not send test alert.');
+    }
+    setBusy(false);
+  }
+
+  const barBg = (level: string) =>
+    level === 'critical90' ? '#dc2626' : level === 'warn75' ? '#ea580c' : level === 'warn50' ? '#d97706' : 'var(--lagoon)';
+
+  return (
+    <>
+      <h2 className="res-title" style={{ marginTop: 36 }}>Free-tier <span className="grad-text">quotas</span></h2>
+      <p className="res-sub">
+        Alerts email {snap?.recipients.length ? snap.recipients.join(', ') : 'nobody yet (set ALERT_EMAILS)'} at{' '}
+        {snap?.thresholds.join('%, ')}% usage.
+      </p>
+      {note && <div className="hint" role="status" style={{ marginTop: 12 }}>{note}</div>}
+      <section className="card glass table-card">
+        {!snap && <p className="sub">Loading quotas…</p>}
+        {snap && snap.quotas.map((q) => (
+          <div key={q.key} className="o-row" style={{ display: 'block', padding: '12px 4px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+              <div className="d">{q.label} <span style={{ fontWeight: 400, color: 'var(--muted)' }}>({q.windowLabel})</span></div>
+              <div className="s">{q.used.toLocaleString()} / {q.limit.toLocaleString()} {q.unit} · <strong>{q.remaining.toLocaleString()} left ({q.pct}%)</strong></div>
+            </div>
+            <div className="progress" style={{ marginTop: 8, marginBottom: 0 }}>
+              <div style={{ width: `${Math.min(100, q.pct)}%`, background: barBg(q.level) }} />
+            </div>
+          </div>
+        ))}
+        <div className="inline-form" style={{ marginTop: 12 }}>
+          <button className="btn" disabled={busy || !snap?.recipients.length} onClick={() => void sendTest()}>
+            {busy ? 'Sending test alert…' : 'Send test quota alert'}
+          </button>
+        </div>
+      </section>
+    </>
   );
 }

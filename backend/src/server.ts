@@ -4,7 +4,8 @@ import { buildApp, resolveCachePolicy } from './app';
 import { loadConfig } from './config';
 import { initMonitoring } from './infra/monitoring';
 import { createFetcher, createInfra, usesQueue } from './infra/bootstrap';
-import { SmtpMailer } from './infra/mailer';
+import { ConsoleMailer, SmtpMailer } from './infra/mailer';
+import { QuotaAlertService } from './infra/quota-alerts';
 import { createQueues, type Queues } from './queue/queues';
 import { QueueRunner } from './queue/queue-runner';
 
@@ -28,6 +29,14 @@ if (redis) {
   };
 }
 
+const rawMailer = config.SMTP_URL ? new SmtpMailer(config.SMTP_URL, config.MAIL_FROM) : undefined;
+const quotas = new QuotaAlertService({
+  config,
+  mailer: rawMailer ?? new ConsoleMailer({ info: (o, m) => console.info(m, o) }),
+  ...(redis ? { redis } : {}),
+  log: console,
+});
+
 // No SMTP_URL => buildApp falls back to a console mailer that logs verification/reset links.
 const app = await buildApp({
   config,
@@ -36,12 +45,13 @@ const app = await buildApp({
   campaigns,
   limiter,
   spend,
+  quotas,
   readiness,
   fetcher: createFetcher(config, { handle }),
   ...(queues ? { runner: new QueueRunner(queues), sendMode: 'outbox' as const } : {}),
   ...(handle ? { db: handle.db } : {}),
   ...(redis ? { redis } : {}),
-  ...(config.SMTP_URL ? { mailer: new SmtpMailer(config.SMTP_URL, config.MAIL_FROM) } : {}),
+  ...(rawMailer ? { mailer: rawMailer } : {}),
 });
 
 if (config.NODE_ENV === 'production' && !config.SMTP_URL) app.log.error('SMTP_URL is not set: password-reset and email-verification mails are NOT being sent (links are only written to this log). Set SMTP_URL.');
@@ -64,6 +74,7 @@ async function runCleanup() {
   try {
     const r = await store.purgeExpired();
     if (r.analyses + r.cache + r.drafts > 0) app.log.info({ purged: r, host: hostname() }, 'retention cleanup');
+    if (handle) await quotas.checkDbStorage(handle.db.$client);
   } catch (err) {
     app.log.error({ err }, 'retention cleanup failed');
   }

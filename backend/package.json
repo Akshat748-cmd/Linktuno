@@ -8,6 +8,7 @@
     "dev:worker": "tsx watch --include '../packages/*/src/**/*.ts' --env-file-if-exists=../.env src/worker.ts",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
+    "quota:test": "tsx --env-file-if-exists=../.env src/scripts/test-quota-alert.ts",
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json"
   },

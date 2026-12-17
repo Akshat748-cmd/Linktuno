@@ -27,6 +27,7 @@ import { createAuth, type Auth } from './auth/create-auth';
 import type { Config } from './config';
 import { MemoryLimiter, type Limiter } from './infra/limiter';
 import { ConsoleMailer, type Mailer } from './infra/mailer';
+import { QuotaAlertService, withEmailProviderQuota, withMailerQuota } from './infra/quota-alerts';
 import { COST, MemorySpendTracker, type SpendTracker } from './infra/spend';
 import { registerAccountRoutes } from './routes/account';
 import { InlineSendDispatcher } from './campaigns/inline-dispatcher';
@@ -66,6 +67,7 @@ export interface AppDeps {
   dispatcher?: SendDispatcher;
   auth?: Auth;
   mailer?: Mailer;
+  quotas?: QuotaAlertService;
   limiter?: Limiter;
   spend?: SpendTracker;
   providers?: Providers;
@@ -116,10 +118,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const campaigns = deps.campaigns ?? new InMemoryCampaignStore();
   const limiter = deps.limiter ?? new MemoryLimiter();
   const spend = deps.spend ?? new MemorySpendTracker();
-  const mailer = deps.mailer ?? new ConsoleMailer(app.log);
+  const rawMailer = deps.mailer ?? new ConsoleMailer(app.log);
+  const quotas =
+    deps.quotas ??
+    new QuotaAlertService({
+      config,
+      mailer: rawMailer,
+      ...(deps.redis ? { redis: deps.redis } : {}),
+      log: app.log,
+    });
+  const mailer = config.SMTP_URL ? withMailerQuota(rawMailer, quotas) : rawMailer;
   const auth = deps.auth ?? createAuth({ config, mailer, ...(deps.db ? { db: deps.db } : {}) });
   const fetcher = deps.fetcher ?? createSafeFetch({ userAgent: `LinktunoBot/1.0 (+${config.BOT_CONTACT_URL})` });
   const providers = deps.providers ?? createProviders(config, { fetcher, ...(deps.db ? { metricsCache: new PgMetricsCache(deps.db) } : {}) });
+  const rawEmailProvider = createEmailProvider(config, providers);
+  const trackedEmailProvider = config.EMAIL_PROVIDER === 'smtp' ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider;
   const { cacheScope, cacheTtlMs } = resolveCachePolicy(config);
   const runner =
     deps.runner ??
@@ -134,6 +147,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       ...(cacheScope ? { cacheScope } : {}),
       ...(cacheTtlMs !== undefined ? { cacheTtlMs } : {}),
       spend,
+      quotas,
+      serpCallsPerKeyword: config.SERP_PROVIDER === 'serpapi',
       log: app.log,
     });
 
@@ -191,7 +206,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         ...(config.MAX_FEE_USD_MINOR > 0 ? { USD: config.MAX_FEE_USD_MINOR } : {}),
       },
     });
-    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: createEmailProvider(config, providers), config, log: app.log });
+    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: trackedEmailProvider, config, log: app.log });
     registerMarketplaceRoutes(app, {
       auth, config, store, accounts, orders, providers, spend, siteLimitFor,
       ledger: new PgLedgerRepo(pool),
@@ -217,7 +232,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const dispatcher: SendDispatcher =
     deps.dispatcher ??
     new InlineSendDispatcher(
-      new SendPipeline({ campaigns, analyses: store, accounts, email: createEmailProvider(config, providers), config, log: app.log }),
+      new SendPipeline({ campaigns, analyses: store, accounts, email: trackedEmailProvider, config, log: app.log }),
       app.log,
     );
   registerSendingRoutes(app, { auth, config, store, accounts, campaigns, fetcher, dispatcher, useOutbox: sendMode === 'outbox', ...(onUnmatchedEvent ? { onUnmatchedEvent } : {}), log: app.log });
@@ -240,6 +255,38 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
     const ready = Object.values(results).every((v) => v === 'ok');
     return reply.code(ready ? 200 : 503).send({ ready, checks: results });
+  });
+
+  // Operator-only free-tier quota dashboard + test alert button.
+  const needQuotaOperator = async (req: FastifyRequest) => {
+    const u = await resolveSessionUser(req, auth);
+    if (!u) return { code: 401 as const, body: err('UNAUTHORIZED', 'Please log in.') };
+    if (!u.emailVerified || !config.OPERATOR_EMAILS.includes(u.email.toLowerCase())) {
+      return { code: 403 as const, body: err('FORBIDDEN', 'Operator access only.') };
+    }
+    return { code: 200 as const };
+  };
+
+  app.get('/api/operator/quotas', async (req, reply) => {
+    const gate = await needQuotaOperator(req);
+    if (gate.code !== 200) return reply.code(gate.code).send(gate.body);
+    reply.header('cache-control', 'no-store');
+    return {
+      recipients: quotas.recipients,
+      thresholds: quotas.thresholds,
+      quotas: await quotas.snapshot(deps.db?.$client),
+    };
+  });
+
+  app.post('/api/operator/quotas/test', async (req, reply) => {
+    const gate = await needQuotaOperator(req);
+    if (gate.code !== 200) return reply.code(gate.code).send(gate.body);
+    try {
+      const res = await quotas.sendTestAlert(deps.db?.$client);
+      return { ok: true, sentTo: res.sentTo, quotas: res.quotas };
+    } catch (e) {
+      return reply.code(400).send(err('BAD_INPUT', e instanceof Error ? e.message : 'Could not send test alert.'));
+    }
   });
 
   app.post('/api/validate-url', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
@@ -379,7 +426,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const analysis = await store.get(req.params.id, { decryptContacts: false });
     if (!analysis) return reply.code(404).send(err('NOT_FOUND', 'Analysis not found.'));
     if (analysis.userId !== user.id) return reply.code(403).send(err('FORBIDDEN', 'You do not have access to this analysis.'));
-    if (providers.llm) await spend.add(COST.llmCall);
+    if (providers.llm) {
+      await spend.add(COST.llmCall);
+      await quotas.record('llm', 1);
+    }
     const topics = await suggestEditorialTopics(providers.llm, {
       ownDomain: analysis.analysedDomain,
       niche: analysis.niche ?? analysis.category ?? analysis.analysedDomain,

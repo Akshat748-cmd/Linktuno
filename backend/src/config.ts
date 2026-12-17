@@ -155,6 +155,17 @@ const EnvSchema = z.object({
   LINK_GUARANTEE_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   /** Comma-separated emails that may use the operator endpoints (quotes, publishing, verification). */
   OPERATOR_EMAILS: z.string().default('').transform((v) => v.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  /** Comma-separated emails for free-tier quota threshold alerts (50/75/90%). Defaults to OPERATOR_EMAILS outside tests. */
+  ALERT_EMAILS: z.string().default('').transform((v) => v.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  QUOTA_ALERT_THRESHOLDS: z.string().default('50,75,90').transform((v) =>
+    [...new Set(v.split(',').map((n) => Number(n.trim())).filter((n) => Number.isInteger(n) && n >= 1 && n <= 100))].sort((a, b) => a - b),
+  ),
+  /** Free-tier quota alert limits (0 disables alerts for that service). */
+  QUOTA_SERP_LIMIT: z.coerce.number().int().min(0).default(250),
+  QUOTA_SERP_WINDOW: z.enum(['month', 'day', 'total']).default('month'),
+  QUOTA_EMAIL_DAILY_LIMIT: z.coerce.number().int().min(0).default(300),
+  QUOTA_LLM_DAILY_LIMIT: z.coerce.number().int().min(0).default(500),
+  QUOTA_DB_MB_LIMIT: z.coerce.number().int().min(0).default(1024),
   /** DEMO ONLY: lets a user credit their own wallet without paying. Refused in production. */
   WALLET_DEMO_TOPUP: z.enum(['true', 'false']).default('false'),
 

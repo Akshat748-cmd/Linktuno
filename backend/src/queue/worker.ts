@@ -7,6 +7,7 @@ import { AnalysisPipeline } from '../analysis/runner';
 import type { CampaignStore } from '../campaign-store';
 import type { SendPipeline } from '../campaigns/send-pipeline';
 import { checkDomainToken } from '../domains/check';
+import type { QuotaAlertService } from '../infra/quota-alerts';
 import { recheckReleasedOrders } from '../orders/durability';
 import { createLinkChecker } from '../orders/link-check';
 import { relayOutbox } from '../outbox/relay';
@@ -32,6 +33,7 @@ export interface WorkerDeps {
   outboxPollMs?: number;
   /** Days after release to re-verify live links (default 90). */
   guaranteeDays?: number;
+  quotas?: QuotaAlertService;
   log: Log;
 }
 
@@ -86,6 +88,7 @@ export async function startWorkers(deps: WorkerDeps): Promise<RunningWorkers> {
       if (job.name === 'purge') {
         const r = await deps.store.purgeExpired();
         if (r.analyses + r.cache + r.drafts > 0) log.info({ purged: r }, 'retention cleanup');
+        if (deps.db && deps.quotas) await deps.quotas.checkDbStorage(deps.db.$client);
       } else if (job.name === 'reap-sending' && deps.campaigns) {
         // Rows stuck in `sending` (worker crashed mid-send) go back to the queue. Re-sending is safe: the provider
         // idempotency key and deterministic Message-ID mean it can never produce a second distinct email.

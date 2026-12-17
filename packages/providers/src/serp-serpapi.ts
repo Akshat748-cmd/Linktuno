@@ -27,6 +27,55 @@ export interface SerpApiOptions {
 }
 
 const ENDPOINT = 'https://serpapi.com/search.json';
+const ACCOUNT_ENDPOINT = 'https://serpapi.com/account.json';
+
+export interface SerpApiAccountQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  planName?: string;
+}
+
+/**
+ * Fetches live monthly search usage from SerpApi's free Account API (consumes 0 search credits).
+ * Returns null cleanly if SerpApi is unreachable or returns an unexpected response.
+ */
+export async function fetchSerpApiAccount(
+  apiKey: string,
+  doFetch: SerpApiFetch = (url, init) => fetch(url, init),
+): Promise<SerpApiAccountQuota | null> {
+  if (!apiKey.trim()) return null;
+  try {
+    const params = new URLSearchParams({ api_key: apiKey });
+    const res = await doFetch(`${ACCOUNT_ENDPOINT}?${params.toString()}`, { signal: AbortSignal.timeout(8_000) });
+    if (!res.ok) return null;
+    const body = JSON.parse(await res.text()) as {
+      this_month_usage?: unknown;
+      searches_per_month?: unknown;
+      total_searches_left?: unknown;
+      plan_searches_left?: unknown;
+      plan_name?: unknown;
+    };
+    const used = typeof body.this_month_usage === 'number' && Number.isFinite(body.this_month_usage) ? Math.max(0, Math.round(body.this_month_usage)) : null;
+    const limit = typeof body.searches_per_month === 'number' && Number.isFinite(body.searches_per_month) ? Math.max(0, Math.round(body.searches_per_month)) : null;
+    if (used === null || limit === null || limit <= 0) return null;
+    const leftRaw =
+      typeof body.total_searches_left === 'number'
+        ? body.total_searches_left
+        : typeof body.plan_searches_left === 'number'
+          ? body.plan_searches_left
+          : Math.max(0, limit - used);
+    const remaining = Math.max(0, Math.round(leftRaw));
+    return {
+      used,
+      limit,
+      remaining,
+      ...(typeof body.plan_name === 'string' && body.plan_name ? { planName: body.plan_name } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface OrganicRow {
   position?: unknown;

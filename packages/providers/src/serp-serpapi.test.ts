@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SerpApiError, SerpApiSerpProvider, type SerpApiFetch } from './serp-serpapi';
+import { fetchSerpApiAccount, SerpApiError, SerpApiSerpProvider, type SerpApiFetch } from './serp-serpapi';
 
 const page = (rows: [string, string][]) => JSON.stringify({ organic_results: rows.map(([link, title], i) => ({ position: i + 1, link, title, snippet: title })) });
 const reply = (status: number, body: string) => ({ ok: status < 400, status, text: async () => body });
@@ -30,5 +30,13 @@ describe('SerpApiSerpProvider', () => {
     await expect(p(429).findCompetitors(q)).rejects.toBeInstanceOf(SerpApiError);
     await expect(p(200, JSON.stringify({ error: 'Your account has run out of searches.' })).findCompetitors(q)).rejects.toBeInstanceOf(SerpApiError);
     await expect(p(500).findCompetitors(q)).rejects.toBeInstanceOf(SerpApiError);
+  });
+
+  it('fetches live SerpApi monthly usage cleanly without counting against quota', async () => {
+    const out = await fetchSerpApiAccount('k', async () =>
+      reply(200, JSON.stringify({ plan_name: 'Free Plan', searches_per_month: 250, this_month_usage: 16, plan_searches_left: 234 })),
+    );
+    expect(out).toEqual({ used: 16, limit: 250, remaining: 234, planName: 'Free Plan' });
+    expect(await fetchSerpApiAccount('k', async () => reply(401, '{}'))).toBeNull();
   });
 });

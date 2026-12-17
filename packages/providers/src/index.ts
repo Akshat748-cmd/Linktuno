@@ -57,7 +57,7 @@ export { SiteProfiler, type SiteProfile } from './site-profile';
 export { extractEmails, rankEmails } from './emails';
 export { OpenSeoClient, OpenSeoError, OPENSEO_DEFAULT_URL } from './openseo';
 export { OpenSeoSerpProvider, parseCompetitor, parseSerpResults };
-export { SerpApiSerpProvider, SerpApiError } from './serp-serpapi';
+export { SerpApiSerpProvider, SerpApiError, fetchSerpApiAccount, type SerpApiAccountQuota } from './serp-serpapi';
 export { rankCandidates, isPlatform, isTrainingInstitute, normalizeDomain, detectSiteType };
 
 export interface ProviderEnv extends LlmEnv {

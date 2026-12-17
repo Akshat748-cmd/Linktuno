@@ -278,3 +278,23 @@ export const savePublisherPayout = (orderId: string, sig: string, body: PayoutDe
 export const opPayables = () => request<{ payables: PayableView[] }>('/api/operator/payouts');
 export const opMarkPaid = (body: { domain: string; amount: number; reference: string }) =>
   request<{ ok: true; applied: boolean }>('/api/operator/payouts/paid', json(body));
+
+export interface QuotaStatusView {
+  key: 'serp' | 'email' | 'llm' | 'db';
+  label: string;
+  unit: string;
+  window: 'day' | 'month' | 'total' | 'gauge';
+  windowLabel: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  pct: number;
+  level: 'ok' | 'warn50' | 'warn75' | 'critical90';
+}
+export interface QuotaSnapshotView {
+  recipients: string[];
+  thresholds: number[];
+  quotas: QuotaStatusView[];
+}
+export const opQuotas = () => request<QuotaSnapshotView>('/api/operator/quotas');
+export const opSendTestQuotaAlert = () => request<{ ok: true; sentTo: string[] }>('/api/operator/quotas/test', json({}));

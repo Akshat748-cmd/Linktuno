@@ -315,3 +315,142 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
     }),
   };
 }
+
+export interface QuotaAlertEmailInput {
+  serviceLabel: string;
+  unit: string;
+  windowLabel: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  pct: number;
+  threshold: number;
+  dashboardUrl: string;
+  platformName?: string;
+}
+
+export function renderQuotaAlertEmail(input: QuotaAlertEmailInput): RenderedEmail {
+  const platformName = input.platformName ?? 'Linktuno';
+  const pctClamped = Math.max(0, Math.min(100, Math.round(input.pct)));
+  const isCritical = input.threshold >= 90;
+  const barColor = isCritical ? '#dc2626' : input.threshold >= 75 ? '#ea580c' : '#d97706';
+  const badge = isCritical ? `Critical · ${input.threshold}% Limit` : `Quota Alert · ${input.threshold}%`;
+
+  const subject = `[${platformName} Alert] ${input.serviceLabel} at ${input.pct}% (${input.remaining.toLocaleString('en-US')} ${input.unit} left)`;
+  const text = [
+    `${input.serviceLabel} crossed ${input.threshold}% of your free-tier limit (${input.windowLabel}).`,
+    '',
+    `Used:      ${input.used} / ${input.limit} ${input.unit} (${input.pct}%)`,
+    `Remaining: ${input.remaining} ${input.unit}`,
+    '',
+    `View live quotas: ${input.dashboardUrl}`,
+  ].join('\n');
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;">Your <strong>${escapeHtml(input.serviceLabel)}</strong> usage (${escapeHtml(input.windowLabel)}) has crossed the <strong>${input.threshold}%</strong> alert threshold.</p>`,
+    '<div style="background-color:#e2e8f0;border-radius:99px;height:10px;overflow:hidden;margin:0 0 16px;">',
+    `<div style="background-color:${barColor};height:10px;width:${pctClamped}%;border-radius:99px;"></div>`,
+    '</div>',
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">',
+    '<tr><td style="padding:14px 16px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">',
+    detailRow('Used', `<strong>${input.used.toLocaleString('en-US')} / ${input.limit.toLocaleString('en-US')} ${escapeHtml(input.unit)} (${input.pct}%)</strong>`),
+    detailRow('Remaining', `<strong>${input.remaining.toLocaleString('en-US')} ${escapeHtml(input.unit)}</strong>`),
+    detailRow('Reset window', escapeHtml(input.windowLabel)),
+    '</table></td></tr></table>',
+  ].join('');
+
+  return {
+    subject,
+    text,
+    html: renderShell({
+      brandName: platformName,
+      badge,
+      preheader: `${input.serviceLabel}: ${input.remaining} ${input.unit} remaining (${input.pct}% used).`,
+      title: `${input.serviceLabel}: ${input.remaining.toLocaleString('en-US')} ${input.unit} left`,
+      bodyHtml,
+      ctaLabel: 'Open Quota Meter',
+      ctaUrl: input.dashboardUrl,
+      ctaHint: 'Update limits in Render/env vars when you upgrade a provider tier.',
+      footerHtml: `<p style="margin:0;">Automated quota monitor · <strong>${escapeHtml(platformName)}</strong></p>`,
+    }),
+  };
+}
+
+export interface QuotaStatusEmailItem {
+  serviceLabel: string;
+  unit: string;
+  windowLabel: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  pct: number;
+  level: 'ok' | 'warn50' | 'warn75' | 'critical90';
+}
+
+export function renderQuotaStatusEmail(input: {
+  quotas: QuotaStatusEmailItem[];
+  thresholds: number[];
+  dashboardUrl: string;
+  platformName?: string;
+}): RenderedEmail {
+  const platformName = input.platformName ?? 'Linktuno';
+  const summary =
+    input.quotas.length > 0
+      ? input.quotas.map((q) => `${q.serviceLabel} ${q.used}/${q.limit}`).join(' · ')
+      : 'Live free-tier summary';
+
+  const subject =
+    input.quotas.length > 0
+      ? `[${platformName} Quota Check] All ${input.quotas.length} Services Live Status`
+      : `[${platformName} Quota Check] Live Free-Tier Status`;
+  const text = [
+    `Live Free-Tier Quota Summary (${platformName})`,
+    '',
+    ...input.quotas.map((q) => `- ${q.serviceLabel} (${q.windowLabel}): ${q.used} / ${q.limit} ${q.unit} (${q.pct}%, ${q.remaining} left)`),
+    '',
+    `Automatic alert emails will trigger at: ${input.thresholds.join('%, ')}%`,
+    `View live quotas: ${input.dashboardUrl}`,
+  ].join('\n');
+
+  const colorFor = (level: QuotaStatusEmailItem['level']) =>
+    level === 'critical90' ? '#dc2626' : level === 'warn75' ? '#ea580c' : level === 'warn50' ? '#d97706' : '#059669';
+
+  const rowsHtml = input.quotas
+    .map((q) => {
+      const pct = Math.max(0, Math.min(100, Math.round(q.pct)));
+      return [
+        '<div style="padding:10px 0;border-bottom:1px solid #e2e8f0;">',
+        `<div style="font-size:14px;color:#0f172a;margin-bottom:6px;"><strong>${escapeHtml(q.serviceLabel)}</strong> <span style="color:#64748b;font-size:12px;">(${escapeHtml(q.windowLabel)})</span></div>`,
+        `<div style="font-size:13px;color:#334155;margin-bottom:6px;">${q.used.toLocaleString('en-US')} / ${q.limit.toLocaleString('en-US')} ${escapeHtml(q.unit)} · <strong>${q.remaining.toLocaleString('en-US')} left (${q.pct}%)</strong></div>`,
+        '<div style="background-color:#e2e8f0;border-radius:99px;height:8px;overflow:hidden;">',
+        `<div style="background-color:${colorFor(q.level)};height:8px;width:${pct}%;border-radius:99px;"></div>`,
+        '</div>',
+        '</div>',
+      ].join('');
+    })
+    .join('');
+
+  const bodyHtml = [
+    '<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;">Here is your current live free-tier usage across connected services:</p>',
+    '<div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:6px 16px;">',
+    rowsHtml || '<p style="margin:10px 0;color:#64748b;">No quota counters enabled.</p>',
+    '</div>',
+    `<p style="margin:14px 0 0;font-size:13px;color:#64748b;">Automatic warning alerts fire once per period at <strong>${escapeHtml(input.thresholds.join('%, '))}%</strong> usage.</p>`,
+  ].join('');
+
+  return {
+    subject,
+    text,
+    html: renderShell({
+      brandName: platformName,
+      badge: 'Live Quota Check',
+      preheader: summary,
+      title: 'Live Free-Tier Quotas',
+      bodyHtml,
+      ctaLabel: 'Open Quota Meter',
+      ctaUrl: input.dashboardUrl,
+      ctaHint: 'Update thresholds or limits anytime in .env / Render.',
+      footerHtml: `<p style="margin:0;">Quota test verification · <strong>${escapeHtml(platformName)}</strong></p>`,
+    }),
+  };
+}

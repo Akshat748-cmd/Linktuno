@@ -31,6 +31,7 @@ const env = {
   LOG_LEVEL: 'warn',
   WALLET_DEMO_TOPUP: 'true',
   OPERATOR_EMAILS: 'ops@e2e.test',
+  ALERT_EMAILS: '',
   RECIPIENT_COOLDOWN_DAYS: '0',
   PAYOUT_COOLING_DAYS: '0',
   DEV_OUTREACH_TO: '',

@@ -4,6 +4,8 @@ import { PgMetricsCache } from './stores/pg-metrics-cache';
 import { AnalysisPipeline } from './analysis/runner';
 import { SendPipeline } from './campaigns/send-pipeline';
 import { createEmailProvider } from './infra/email-provider';
+import { ConsoleMailer, SmtpMailer } from './infra/mailer';
+import { QuotaAlertService, withEmailProviderQuota } from './infra/quota-alerts';
 import { resolveCachePolicy } from './app';
 import { loadConfig } from './config';
 import { initMonitoring } from './infra/monitoring';
@@ -24,11 +26,18 @@ const infra = await createInfra(config);
 const queues = createQueues({ redisUrl: config.REDIS_URL, prefix: config.QUEUE_PREFIX, backoffMs: config.QUEUE_BACKOFF_MS });
 const fetcher = createFetcher(config, infra);
 const providers = createProviders(config, { fetcher, ...(infra.handle ? { metricsCache: new PgMetricsCache(infra.handle.db) } : {}) });
+const rawEmailProvider = createEmailProvider(config, providers);
+const quotas = new QuotaAlertService({
+  config,
+  mailer: config.SMTP_URL ? new SmtpMailer(config.SMTP_URL, config.MAIL_FROM) : new ConsoleMailer(log),
+  ...(infra.redis ? { redis: infra.redis } : {}),
+  log,
+});
 const sendPipeline = new SendPipeline({
   campaigns: infra.campaigns,
   analyses: infra.store,
   accounts: infra.accounts,
-  email: createEmailProvider(config, providers),
+  email: config.EMAIL_PROVIDER === 'smtp' ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider,
   config,
   log,
 });
@@ -52,6 +61,8 @@ const pipeline = new AnalysisPipeline({
   ...(cacheScope ? { cacheScope } : {}),
   ...(cacheTtlMs !== undefined ? { cacheTtlMs } : {}),
   spend: infra.spend,
+  quotas,
+  serpCallsPerKeyword: config.SERP_PROVIDER === 'serpapi',
   log,
 });
 
@@ -68,6 +79,7 @@ const workers = await startWorkers({
   concurrency: config.WORKER_CONCURRENCY,
   cleanupIntervalMinutes: config.CLEANUP_INTERVAL_MINUTES,
   guaranteeDays: config.LINK_GUARANTEE_DAYS,
+  quotas,
   log,
 });
 log.info({ concurrency: config.WORKER_CONCURRENCY, prefix: config.QUEUE_PREFIX }, 'worker started');
