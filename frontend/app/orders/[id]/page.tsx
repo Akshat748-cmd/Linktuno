@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { use, useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../../components/AuthModal';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
-import { approveOrder, ApiError, cancelOrder, getOrder, getWallet, updateOrderBrief, type OrderEventView, type OrderView, type WalletView } from '../../../lib/api';
+import { approveOrder, ApiError, cancelOrder, capturePayment, getOrder, getWallet, startOrderCheckout, updateOrderBrief, type OrderEventView, type OrderView, type WalletView } from '../../../lib/api';
 import { money, STATUS_LABEL } from '../../../lib/orders-ui';
 
 const CANCELLABLE = ['matched', 'contacted', 'quoted', 'held', 'published'];
@@ -18,6 +18,8 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'approve' | 'cancel' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [captureState, setCaptureState] = useState<'idle' | 'capturing' | 'done'>('idle');
+  const [cancelBanner, setCancelBanner] = useState(false);
   const [anchor, setAnchor] = useState('');
   const [brief, setBrief] = useState('');
   const [briefSaved, setBriefSaved] = useState(false);
@@ -40,10 +42,30 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   }, [id, briefLoaded]);
   useEffect(() => {
     if (!user) return;
+    const sp = new URLSearchParams(window.location.search);
+    const paidId = sp.get('paid');
+    const token = sp.get('token');
+    if (sp.has('cancelled')) {
+      setCancelBanner(true);
+      window.history.replaceState({}, '', `/orders/${id}`);
+    }
+    if (paidId && token) {
+      window.history.replaceState({}, '', `/orders/${id}`);
+      setCaptureState('capturing');
+      void capturePayment(paidId)
+        .then(async () => {
+          setCaptureState('done');
+          await load();
+        })
+        .catch((e) => {
+          setCaptureState('idle');
+          setError(e instanceof ApiError ? e.message : 'Could not confirm your PayPal payment yet. Please refresh in a moment.');
+        });
+    }
     void load();
     const t = setInterval(() => void load(), 8000);
     return () => clearInterval(t);
-  }, [user, load]);
+  }, [user, id, load]);
 
   async function saveBrief() {
     setBusy(true);
@@ -73,18 +95,35 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
     setBusy(false);
   }
 
+  async function payOrder() {
+    setBusy(true);
+    setError(null);
+    setCancelBanner(false);
+    try {
+      const r = await startOrderCheckout(id);
+      window.location.href = r.checkoutUrl;
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not open PayPal checkout.');
+      setBusy(false);
+    }
+  }
+
   if (loading) return <div className="col"><section className="card glass"><p className="sub">Loading…</p></section></div>;
   if (!user) return <div className="col"><section className="card glass center-msg"><h2>Log in to see this order</h2><div className="row"><button className="btn btn-primary btn-lg" onClick={() => open('login')}>Log in</button></div></section></div>;
   if (!order) return <div className="col"><section className="card glass"><p className="sub">{error ?? 'Loading…'}</p><Link href="/orders">← Orders</Link></section></div>;
 
   const st = STATUS_LABEL[order.status];
-  const short = wallet && order.total !== null && wallet.available < order.total;
+  const payDirect = Boolean(wallet?.perOrderCheckout && order.kind === 'paid' && order.total !== null && wallet.available < order.total);
+  const short = Boolean(!payDirect && wallet && order.total !== null && wallet.available < order.total);
   return (
     <div className="col wide">
       <Link href="/orders" className="back-link">← Orders</Link>
       <h1 className="res-title">{order.domain}</h1>
       <p className="res-sub"><span className={`chip ${st.tone} status-chip`}>{st.text}</span></p>
       {error && <div className="hint error" role="alert">{error}</div>}
+      {captureState === 'capturing' && <p className="hint">Confirming your PayPal payment and locking escrow…</p>}
+      {captureState === 'done' && <p className="hint">Payment confirmed and held in escrow.</p>}
+      {cancelBanner && <p className="hint">PayPal checkout was cancelled. No funds were charged.</p>}
 
       {order.status === 'quoted' && order.total !== null && (
         <section className="card glass">
@@ -110,15 +149,23 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
           {order.budget !== null && order.total !== null && order.publisherPrice !== null && order.publisherPrice > order.budget && (
             <p className="hint error">This is above the budget you set ({money(order.budget, order.currency)}).</p>
           )}
-          {short && <p className="hint error">Your wallet has {money(wallet.available, order.currency)}. <Link href="/orders">Add funds</Link> first.</p>}
+          {short && wallet && <p className="hint error">Your wallet has {money(wallet.available, order.currency)}. <Link href="/orders">Add funds</Link> first.</p>}
           <p className="sub" style={{ marginTop: 12 }}>
             {order.kind === 'paid'
-              ? 'The money is only held, not paid. It goes to the site owner after we confirm your link is live on their page.'
+              ? payDirect
+                ? 'You pay only for this order via PayPal. If the link is not published or fails verification, the full amount is refunded automatically to your PayPal / card.'
+                : 'The money is only held, not paid. It goes to the site owner after we confirm your link is live on their page.'
               : 'Confirm to move ahead with publication and live-link verification.'}
           </p>
           <div className="row" style={{ justifyContent: 'flex-start' }}>
-            <button className="btn btn-primary btn-lg" disabled={busy || Boolean(short)} onClick={() => setConfirm('approve')}>
-              {order.kind === 'paid' ? `Approve and hold ${money(order.total, order.currency)}` : 'Confirm collaboration'}
+            <button className="btn btn-primary btn-lg" disabled={busy || Boolean(short)} onClick={() => (payDirect ? void payOrder() : setConfirm('approve'))}>
+              {order.kind === 'paid'
+                ? payDirect
+                  ? busy
+                    ? 'Opening PayPal…'
+                    : `Approve & Pay ${money(order.total, order.currency)} with PayPal`
+                  : `Approve and hold ${money(order.total, order.currency)}`
+                : 'Confirm collaboration'}
             </button>
             <button className="btn btn-ghost" disabled={busy} onClick={() => setConfirm('cancel')}>Decline</button>
           </div>
@@ -185,7 +232,7 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
       )}
       {confirm === 'cancel' && (
         <ConfirmDialog title="Cancel this request?" confirmLabel="Yes, cancel" cancelLabel="Keep it" onCancel={() => setConfirm(null)} onConfirm={() => void act('cancel')}>
-          <p>{order.status === 'held' || order.status === 'published' ? 'Any money held for this order is returned to your wallet.' : 'The site owner will not be contacted again.'}</p>
+          <p>{order.status === 'held' || order.status === 'published' ? (wallet?.perOrderCheckout ? 'Any payment held for this order is refunded automatically back to your original payment method.' : 'Any money held for this order is returned to your wallet.') : 'The site owner will not be contacted again.'}</p>
         </ConfirmDialog>
       )}
     </div>

@@ -23,12 +23,15 @@ import {
   startGoogle,
 } from '../lib/api';
 import { Close, LinkIcon } from './Icons';
+import { preloadTurnstileScript, TurnstileWidget } from './TurnstileWidget';
 
 type Tab = 'signup' | 'login' | 'forgot';
 
 interface AuthCtx {
   user: UserView | null;
   loading: boolean;
+  google: boolean;
+  turnstileSiteKey: string | null;
   open: (tab?: Tab) => void;
   logout: () => Promise<void>;
 }
@@ -36,6 +39,8 @@ interface AuthCtx {
 const Ctx = createContext<AuthCtx>({
   user: null,
   loading: true,
+  google: false,
+  turnstileSiteKey: null,
   open: () => undefined,
   logout: async () => undefined,
 });
@@ -47,6 +52,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [tab, setTab] = useState<Tab | null>(null);
   const [user, setUser] = useState<UserView | null>(null);
   const [loading, setLoading] = useState(true);
+  const [google, setGoogle] = useState(false);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,6 +66,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
+      });
+    getProviders()
+      .then((p) => {
+        if (!cancelled) {
+          setGoogle(p.google);
+          setTurnstileSiteKey(p.turnstileSiteKey);
+          if (p.turnstileSiteKey) preloadTurnstileScript();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGoogle(false);
+          setTurnstileSiteKey(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -80,7 +101,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTab(null);
   }, []);
 
-  const value = useMemo(() => ({ user, loading, open, logout }), [user, loading, open, logout]);
+  const value = useMemo(
+    () => ({ user, loading, google, turnstileSiteKey, open, logout }),
+    [user, loading, google, turnstileSiteKey, open, logout],
+  );
 
   return (
     <Ctx.Provider value={value}>
@@ -101,18 +125,57 @@ function AuthModal({
   onClose: () => void;
   onSuccess: (user: UserView) => void;
 }) {
+  const { google, turnstileSiteKey } = useAuth();
   const emailRef = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
-  const [google, setGoogle] = useState(false);
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const captchaTokenRef = useRef<string | null>(null);
+  const tokenWaiterRef = useRef<{ resolve: (t: string | null) => void } | null>(null);
+
+  const handleToken = useCallback((token: string | null) => {
+    captchaTokenRef.current = token;
+    if (token && tokenWaiterRef.current) {
+      const waiter = tokenWaiterRef.current;
+      tokenWaiterRef.current = null;
+      waiter.resolve(token);
+    }
+  }, []);
+
+  const handleCaptchaError = useCallback(() => {
+    captchaTokenRef.current = null;
+    if (tokenWaiterRef.current) {
+      const waiter = tokenWaiterRef.current;
+      tokenWaiterRef.current = null;
+      waiter.resolve(null);
+    }
+  }, []);
+
+  const waitForToken = useCallback((timeoutMs = 10_000) => {
+    if (captchaTokenRef.current) return Promise.resolve(captchaTokenRef.current);
+    return new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (tokenWaiterRef.current?.resolve === finish) tokenWaiterRef.current = null;
+        resolve(null);
+      }, timeoutMs);
+      const finish = (tok: string | null) => {
+        clearTimeout(timer);
+        resolve(tok);
+      };
+      tokenWaiterRef.current = { resolve: finish };
+    });
+  }, []);
 
   useEffect(() => {
-    getProviders()
-      .then((p) => setGoogle(p.google))
-      .catch(() => setGoogle(false));
+    return () => {
+      if (tokenWaiterRef.current) {
+        tokenWaiterRef.current.resolve(null);
+        tokenWaiterRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -129,11 +192,18 @@ function AuthModal({
 
   const isSignup = tab === 'signup';
   const isForgot = tab === 'forgot';
+  const needCaptcha = isSignup && Boolean(turnstileSiteKey);
 
   function switchTab(next: Tab) {
     if (busy) return;
     setError(null);
     setSent(false);
+    captchaTokenRef.current = null;
+    if (tokenWaiterRef.current) {
+      tokenWaiterRef.current.resolve(null);
+      tokenWaiterRef.current = null;
+    }
+    setCaptchaReset((n) => n + 1);
     onTab(next);
   }
 
@@ -169,10 +239,27 @@ function AuthModal({
     setBusy(true);
     setError(null);
     try {
-      const res = isSignup ? await signup(trimmedEmail, password) : await login(trimmedEmail, password);
+      let token: string | undefined;
+      if (needCaptcha) {
+        token = captchaTokenRef.current ?? (await waitForToken(10_000)) ?? undefined;
+        if (!token) {
+          setError('Security check did not finish. Please try again.');
+          captchaTokenRef.current = null;
+          setCaptchaReset((n) => n + 1);
+          setBusy(false);
+          return;
+        }
+      }
+      const res = isSignup
+        ? await signup(trimmedEmail, password, token)
+        : await login(trimmedEmail, password);
       onSuccess(res.user);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
+      if (isSignup) {
+        captchaTokenRef.current = null;
+        setCaptchaReset((n) => n + 1);
+      }
       setBusy(false);
     }
   }
@@ -252,6 +339,16 @@ function AuthModal({
               required
             />
           </label>
+          )}
+          {needCaptcha && turnstileSiteKey && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                resetKey={captchaReset}
+                onToken={handleToken}
+                onError={handleCaptchaError}
+              />
+            </div>
           )}
           {error && (
             <div className="auth-error" role="alert">

@@ -26,7 +26,7 @@ export interface LedgerEntry {
   amount: Money;
 }
 
-export type LedgerKind = 'top_up' | 'hold' | 'release' | 'refund_hold' | 'refund_released' | 'payout';
+export type LedgerKind = 'top_up' | 'hold' | 'release' | 'refund_hold' | 'refund_released' | 'refund_to_source' | 'payout';
 
 export interface LedgerTx {
   idempotencyKey: string;
@@ -123,6 +123,23 @@ export function topUp(a: { userId: string; amount: Money; currency: LedgerCurren
     entries: [
       { account: 'external:funding', amount: -a.amount },
       { account: userAvailable(a.userId), amount: a.amount },
+    ],
+  });
+}
+
+/**
+ * Returns funds from a buyer's available balance back to the external payment source (e.g. direct PayPal refund).
+ * Keeps user:available = 0 for per-order checkouts instead of leaving credit in an internal wallet.
+ */
+export function refundToSource(a: { userId: string; amount: Money; currency: LedgerCurrency; reference: string }): LedgerTx {
+  positive(a.amount, 'Source refund');
+  return buildTx({
+    idempotencyKey: `refund_to_source:${a.reference}`,
+    kind: 'refund_to_source',
+    currency: a.currency,
+    entries: [
+      { account: userAvailable(a.userId), amount: -a.amount },
+      { account: 'external:funding', amount: a.amount },
     ],
   });
 }

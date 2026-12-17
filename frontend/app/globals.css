@@ -127,7 +127,7 @@ button, input { font: inherit; color: inherit; }
 .nav-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .page { min-height: calc(100vh - 80px); display: flex; flex-direction: column; align-items: center; padding: 0 20px 80px; }
-.hero { width: 100%; max-width: 760px; text-align: center; padding-top: clamp(56px, 13vh, 150px); animation: fadeUp 0.7s ease both; }
+.hero { width: 100%; max-width: 760px; text-align: center; padding-top: clamp(32px, 8vh, 96px); animation: fadeUp 0.7s ease both; }
 .eyebrow { display: inline-flex; margin-bottom: 22px; }
 .hero h1 { margin: 0 0 18px; font-size: clamp(2.4rem, 6.2vw, 4.3rem); line-height: 1.04; letter-spacing: -0.035em; font-weight: 680; }
 .hero p.lead { margin: 0 auto 38px; max-width: 560px; color: var(--muted); font-size: clamp(1rem, 2vw, 1.15rem); }
@@ -308,7 +308,7 @@ button, input { font: inherit; color: inherit; }
 .kw-list li.above .pos { color: #15803d; }
 .linklike { background: none; border: 0; padding: 0; color: #1b4fc4; cursor: pointer; font: inherit; font-size: 13px; }
 
-.site-footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 20px 24px 32px; color: var(--muted, #5b6b85); font-size: 0.85rem; max-width: 1100px; margin: 0 auto; }
+.site-footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; width: 100%; padding: 14px 24px 20px; color: var(--muted, #5b6b85); font-size: 0.85rem; max-width: 1100px; margin: 0 auto; }
 .site-footer nav { display: flex; gap: 16px; }
 .site-footer a { color: inherit; }
 .legal h2 { margin: 18px 0 6px; font-size: 1.05rem; }
@@ -347,8 +347,10 @@ button, input { font: inherit; color: inherit; }
 .side-user { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-width: 0; }
 .side-avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--grad-brand); color: var(--on-brand); font-weight: 650; font-size: 14px; text-transform: uppercase; }
 .side-email { font-size: 13.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guest-shell { display: flex; flex-direction: column; min-height: 100vh; }
+.guest-shell .page { flex: 1; min-height: 0; padding-bottom: 32px; }
 .shell-main { min-width: 0; display: flex; flex-direction: column; min-height: 100vh; }
-.shell-main .page { flex: 1; min-height: 0; }
+.shell-main .page { flex: 1; min-height: 0; padding-bottom: 32px; }
 .shell-toggle, .shell-scrim { display: none; }
 .shell .sticky-bar { left: calc(50% + 136px); width: min(920px, calc(100% - 272px - 32px)); }
 

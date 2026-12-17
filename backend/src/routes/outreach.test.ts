@@ -214,4 +214,76 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     );
     expect(rows[0]).toMatchObject({ n: 1, body: 'Our rate is ₹4,000 INR.' });
   });
+
+  it('3-role email loop: custom email override -> quote alerts buyer -> approve emails publisher -> publisher 1-click mark_published', async () => {
+    const w = await world({
+      ALLOW_CUSTOM_OUTREACH_EMAIL: 'true',
+      WALLET_DEMO_TOPUP: 'true',
+      PAYMENT_PROVIDER: 'none',
+    });
+    const custEmail = [...w.h.mailer.outbox].find((m) => /verify-email/.test(m.text))!.to;
+    const customAddr = 'publisher-role2@example.com';
+
+    // Top up wallet so buyer can approve directly
+    expect((await w.r.user.post('/api/wallet/top-up', { amount: 500_000 })).statusCode).toBe(200);
+
+    // Place order with custom outreach email
+    const placeRes = await w.r.user.post('/api/orders', {
+      analysisId: w.r.analysisId,
+      targetIds: [w.r.contactIds[0]],
+      kind: 'paid',
+      targetUrl: 'https://mysite.com/landing',
+      customEmails: { [w.r.contactIds[0]!]: customAddr },
+    });
+    expect(placeRes.statusCode).toBe(201);
+    const oid = (placeRes.json() as { orders: Array<{ id: string }> }).orders[0]!.id;
+    await w.h.sendIdle();
+
+    // 1st outreach email went directly to customAddr
+    const firstMail = w.h.mail.sent.find((m) => m.to === customAddr && m.headers['X-Linktuno-Order'] === oid);
+    expect(firstMail).toBeTruthy();
+
+    // Publisher submits quote via 1-click card -> Buyer receives Quote Ready email
+    const sig = replySig(w.h.config.HASH_SECRET, oid);
+    const pub = w.h.newClient();
+    const outboxBeforeQuote = w.h.mailer.outbox.length;
+    const quoteRes = await pub.post(`/api/outreach/reply/${oid}/${sig}`, { action: 'quote', priceMinor: 100_000, notes: 'Live in 2 days' });
+    expect(quoteRes.statusCode).toBe(200);
+    const buyerMails = w.h.mailer.outbox.slice(outboxBeforeQuote);
+    expect(buyerMails.some((m) => m.to === custEmail && m.subject.includes('Quote ready'))).toBe(true);
+
+    // Cannot mark published before escrow is funded (held)
+    expect((await pub.post(`/api/outreach/reply/${oid}/${sig}`, { action: 'mark_published', liveUrl: 'https://pub.example/post' })).statusCode).toBe(409);
+
+    // Buyer approves -> Escrow held + Publisher receives 2nd Escrow Funded email on customAddr
+    const sentBeforeApprove = w.h.mail.sent.length;
+    expect((await w.r.user.post(`/api/orders/${oid}/approve`, {})).statusCode).toBe(200);
+    const secondPubMails = w.h.mail.sent.slice(sentBeforeApprove);
+    expect(secondPubMails.some((m) => m.to === customAddr && m.subject.includes('Escrow funded'))).toBe(true);
+
+    // Publisher submits live article URL cleanly via 1-click card
+    const pubRes = await pub.post(`/api/outreach/reply/${oid}/${sig}`, {
+      action: 'mark_published',
+      liveUrl: 'https://pub.example/post-live',
+    });
+    expect(pubRes.statusCode).toBe(200);
+    expect(pubRes.json()).toMatchObject({ ok: true, order: { status: 'published', liveUrl: 'https://pub.example/post-live' } });
+    expect(((await pub.get(`/api/outreach/reply/${oid}/${sig}`)).json() as { liveUrl: string; status: string })).toMatchObject({
+      status: 'published',
+      liveUrl: 'https://pub.example/post-live',
+    });
+
+    // When ALLOW_CUSTOM_OUTREACH_EMAIL=false, customEmails is ignored & does not deliver to arbitrary email
+    const restricted = await world({ ALLOW_CUSTOM_OUTREACH_EMAIL: 'false' });
+    const restrictedPlace = await restricted.r.user.post('/api/orders', {
+      analysisId: restricted.r.analysisId,
+      targetIds: [restricted.r.contactIds[0]],
+      kind: 'paid',
+      targetUrl: 'https://mysite.com/landing',
+      customEmails: { [restricted.r.contactIds[0]!]: 'should-not-receive@example.com' },
+    });
+    expect(restrictedPlace.statusCode).toBe(201);
+    await restricted.h.sendIdle();
+    expect(restricted.h.mail.sent.some((m) => m.to === 'should-not-receive@example.com')).toBe(false);
+  });
 });

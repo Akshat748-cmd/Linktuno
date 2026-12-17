@@ -92,6 +92,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
   const [exchangeWantUrl, setExchangeWantUrl] = useState('');
   const [selectedTopic, setSelectedTopic] = useState('');
   const [notes, setNotes] = useState('');
+  const [liveUrl, setLiveUrl] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -100,6 +101,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
         if (cancelled) return;
         setCard(res);
         if (res.pitchTopics[0]) setSelectedTopic(res.pitchTopics[0]);
+        if (res.liveUrl) setLiveUrl(res.liveUrl);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof ApiError ? e.message : 'Could not load this request.');
@@ -237,7 +239,51 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
         )}
       </section>
 
-      {closed ? (
+      {card.status === 'held' ? (
+        <section className="card glass" style={{ marginBottom: 16 }}>
+          <h2>Payment secured in escrow — submit your live article URL</h2>
+          <p className="sub">
+            {card.customerDomain} approved this placement{card.publisherPrice ? ` (${symbol}${(card.publisherPrice / 100).toFixed(2)} ${card.currency})` : ''}. Once your post is published with the requested link, paste its live URL below so our automated check can verify and unlock your payout.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(
+                { action: 'mark_published', liveUrl: liveUrl.trim() },
+                'Live article URL submitted! Linktuno will verify the link automatically and release your payout.',
+              );
+            }}
+          >
+            <label className="field">
+              <span>Published article URL</span>
+              <input
+                type="url"
+                required
+                placeholder={`https://${card.domain}/your-published-article`}
+                value={liveUrl}
+                onChange={(e) => setLiveUrl(e.target.value)}
+                disabled={busy}
+              />
+            </label>
+            {error && <div className="hint error" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
+            <button type="submit" className="btn btn-primary btn-lg" style={{ width: '100%' }} disabled={busy || !liveUrl.trim()}>
+              {busy ? 'Submitting…' : 'Submit live URL'}
+            </button>
+          </form>
+        </section>
+      ) : card.status === 'published' ? (
+        <section className="card glass" style={{ marginBottom: 16 }}>
+          <h2>Live URL submitted — awaiting automated verification</h2>
+          <p className="sub" style={{ marginBottom: card.liveUrl ? 8 : 0 }}>
+            Our automated check verifies that the link is live before releasing payment.
+          </p>
+          {card.liveUrl && (
+            <p style={{ margin: 0 }}>
+              <a href={card.liveUrl} target="_blank" rel="noopener noreferrer">{card.liveUrl}</a>
+            </p>
+          )}
+        </section>
+      ) : closed ? (
         <section className="card glass">
           <p className="sub" style={{ margin: 0 }}>This request is currently in status: <strong>{card.status}</strong>.</p>
         </section>

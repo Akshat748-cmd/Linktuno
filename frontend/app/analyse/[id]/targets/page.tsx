@@ -10,7 +10,7 @@ import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { Alert } from '../../../../components/Icons';
 import { UpgradeCard } from '../../../../components/UpgradeCard';
 import { CheckedKeywordsBar, formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
-import { ApiError, getAnalysis, getTargets, getTopicIdeas, listDomains } from '../../../../lib/api';
+import { ApiError, getAnalysis, getTargets, getTopicIdeas, getWallet, listDomains } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const MAX_EXCHANGE_URLS = 3;
@@ -58,6 +58,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const [analysis, setAnalysis] = useState<AnalysisView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [walletCurrency, setWalletCurrency] = useState<Currency | null>(null);
   const [domains, setDomains] = useState<DomainView[]>([]);
   const [triedNext, setTriedNext] = useState(false);
   const [poll, setPoll] = useState(0);
@@ -73,7 +74,13 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
     if (!user) return;
     getAnalysis(id).then(setAnalysis).catch(() => undefined);
     listDomains().then((r) => setDomains(r.domains)).catch(() => undefined);
+    getWallet().then((w) => setWalletCurrency(w.currency)).catch(() => undefined);
   }, [id, user]);
+
+  useEffect(() => {
+    if (!walletCurrency || !draft || draft.currency === walletCurrency) return;
+    setDraft((d) => (d ? { ...d, currency: walletCurrency } : d));
+  }, [walletCurrency, draft]);
 
   useEffect(() => {
     if (!user) return;
@@ -206,19 +213,23 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           {isExchange && ownRank !== null && <span className="muted"> · your site Rank {Math.round(ownRank)}</span>}
         </label>
         {isPaid && (
-          <div className="seg" role="group" aria-label="Currency">
-            {(['INR', 'USD'] as Currency[]).map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={draft?.currency === c ? 'on' : ''}
-                aria-pressed={draft?.currency === c}
-                onClick={() => update((d) => ({ ...d, currency: c }))}
-              >
-                {c === 'INR' ? '₹ INR' : '$ USD'}
-              </button>
-            ))}
-          </div>
+          walletCurrency ? (
+            <span className="chip" aria-label="Currency">{walletCurrency === 'USD' ? '$ USD' : '₹ INR'}</span>
+          ) : (
+            <div className="seg" role="group" aria-label="Currency">
+              {(['INR', 'USD'] as Currency[]).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={draft?.currency === c ? 'on' : ''}
+                  aria-pressed={draft?.currency === c}
+                  onClick={() => update((d) => ({ ...d, currency: c }))}
+                >
+                  {c === 'INR' ? '₹ INR' : '$ USD'}
+                </button>
+              ))}
+            </div>
+          )
         )}
       </div>
 

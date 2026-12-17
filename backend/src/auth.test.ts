@@ -1,7 +1,8 @@
+import { createProviders } from '@linktuno/providers';
 import { describe, expect, it } from 'vitest';
 import { extractFirstUrl } from './infra/mailer';
 import { hashPassword, verifyPassword } from './auth/password';
-import { postgresAvailable, setup, ORIGIN, type BackendKind } from './testing/harness';
+import { postgresAvailable, setup, testConfig, ORIGIN, type BackendKind } from './testing/harness';
 
 const KINDS: BackendKind[] = postgresAvailable() ? ['memory', 'postgres'] : ['memory'];
 
@@ -158,11 +159,47 @@ describe.each(KINDS)('auth [%s]', (kind) => {
     expect((await attacker.post('/api/auth/sign-in/email', { email: 'other@example.com', password: 'whatever-1' })).statusCode).toBe(401);
   });
 
-  it('Google sign-in is only advertised when configured', async () => {
+  it('Google sign-in and Turnstile site key are only advertised when configured', async () => {
     const off = await setup(kind);
-    expect((await off.newClient().get('/api/auth/providers')).json()).toEqual({ google: false });
-    const on = await setup(kind, { config: { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' } });
-    expect((await on.newClient().get('/api/auth/providers')).json()).toEqual({ google: true });
+    expect((await off.newClient().get('/api/auth/providers')).json()).toEqual({ google: false, turnstileSiteKey: null });
+    const partial = await setup(kind, { config: { TURNSTILE_SECRET: 'sec' } });
+    expect((await partial.newClient().get('/api/auth/providers')).json()).toEqual({ google: false, turnstileSiteKey: null });
+    const on = await setup(kind, {
+      config: { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret', TURNSTILE_SECRET: 'sec', TURNSTILE_SITE_KEY: 'site-123' },
+    });
+    expect((await on.newClient().get('/api/auth/providers')).json()).toEqual({ google: true, turnstileSiteKey: 'site-123' });
     expect(ORIGIN).toBe('http://localhost:3000');
+  });
+
+  it('requires Turnstile verification on signup and anonymous analysis when captcha rejects missing/bad tokens', async () => {
+    const baseProviders = createProviders(testConfig());
+    const h = await setup(kind, {
+      deps: {
+        providers: {
+          ...baseProviders,
+          captcha: { verify: async (token) => token === 'good-token' },
+        },
+      },
+    });
+    const c = h.newClient();
+
+    const noTokSignup = await c.post('/api/auth/sign-up/email', { email: 'bot@example.com', password: 'password123', name: 'Bot' });
+    expect(noTokSignup.statusCode).toBe(403);
+    expect(noTokSignup.json().error.code).toBe('CAPTCHA_FAILED');
+
+    const badTokSignup = await c.post('/api/auth/sign-up/email', { email: 'bot@example.com', password: 'password123', name: 'Bot', captchaToken: 'bad-token' });
+    expect(badTokSignup.statusCode).toBe(403);
+    expect(badTokSignup.json().error.code).toBe('CAPTCHA_FAILED');
+
+    const goodTokSignup = await c.post('/api/auth/sign-up/email', { email: 'human@example.com', password: 'password123', name: 'Human', captchaToken: 'good-token' });
+    expect(goodTokSignup.statusCode).toBe(200);
+    expect(goodTokSignup.json().user.email).toBe('human@example.com');
+
+    const anonNoTok = await h.newClient().post('/api/analyses', { url: 'example.com' });
+    expect(anonNoTok.statusCode).toBe(403);
+    expect(anonNoTok.json().error.code).toBe('CAPTCHA_FAILED');
+
+    const anonGoodTok = await h.newClient().post('/api/analyses', { url: 'example.com', captchaToken: 'good-token' });
+    expect(anonGoodTok.statusCode).toBe(201);
   });
 });

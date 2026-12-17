@@ -36,6 +36,13 @@ const env = {
   PAYOUT_COOLING_DAYS: '0',
   DEV_OUTREACH_TO: '',
   REPLY_TO_EMAIL: '',
+  PAYMENT_PROVIDER: 'none',
+  PAYMENT_CURRENCY: 'INR',
+  PAYPAL_CLIENT_ID: '',
+  PAYPAL_CLIENT_SECRET: '',
+  PAYPAL_WEBHOOK_ID: '',
+  TURNSTILE_SITE_KEY: '',
+  TURNSTILE_SECRET: '',
 };
 
 export default defineConfig({

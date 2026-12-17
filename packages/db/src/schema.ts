@@ -387,6 +387,8 @@ export const orders = pgTable(
     anchorText: text('anchor_text'),
     /** Customer's article brief or draft for the publisher (plain text). */
     articleBrief: text('article_brief'),
+    /** Optional dev/sandbox recipient override chosen by the user for testing 3-role flows. */
+    contactEmailOverride: text('contact_email_override'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -460,15 +462,22 @@ export const payments = pgTable(
   {
     id: id(),
     userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    orderId: uuid('order_id').references(() => orders.id, { onDelete: 'set null' }),
     provider: text('provider').notNull(),
     /** The provider's own id for the checkout (payment link / order). Unique per provider. */
     providerRef: text('provider_ref'),
+    /** Captured payment transaction id used for direct refunds (e.g. PayPal capture id). */
+    captureId: text('capture_id'),
     amount: bigint('amount', { mode: 'number' }).notNull(),
     currency: currency('currency').notNull().default('INR'),
-    /** created -> succeeded | failed */
+    /** created -> succeeded | failed | refunded */
     status: text('status').notNull().default('created'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [index('payments_user_idx').on(t.userId, t.createdAt), uniqueIndex('payments_provider_ref_uq').on(t.provider, t.providerRef)],
+  (t) => [
+    index('payments_user_idx').on(t.userId, t.createdAt),
+    index('payments_order_idx').on(t.orderId),
+    uniqueIndex('payments_provider_ref_uq').on(t.provider, t.providerRef),
+  ],
 );

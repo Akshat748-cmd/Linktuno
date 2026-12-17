@@ -76,6 +76,8 @@ const EnvSchema = z.object({
   MAIL_FROM: z.string().default('Linktuno <no-reply@linktuno.example>'),
   /** Sender of the outreach emails sent to publishers. Unset = MAIL_FROM. Use a separate, authenticated domain in production. */
   OUTREACH_FROM: optionalString,
+  /** DEV/STAGING ONLY: lets buyers pick a custom test recipient email per site for 3-role testing. Off in production by default. */
+  ALLOW_CUSTOM_OUTREACH_EMAIL: z.enum(['true', 'false']).default('false'),
   /** DEV ONLY: send every publisher outreach email to this address instead (e.g. a test inbox in Mailpit). Refused in production. */
   DEV_OUTREACH_TO: optionalString,
   /** Where customers and publishers reach a person. Shown in outreach email footers. */
@@ -137,7 +139,7 @@ const EnvSchema = z.object({
     .refine((v) => v === undefined || z.string().email().safeParse(v).success, 'REPLY_TO_EMAIL must be a valid email address'),
   /** Shown in every outreach email (who is writing, and a postal address, as the law requires). */
   PLATFORM_NAME: z.string().default('Linktuno'),
-  PLATFORM_ADDRESS: z.string().default('Appic Softwares, India'),
+  PLATFORM_ADDRESS: z.string().default('Linktuno, India'),
   /** Fee on top of the publisher's price, in basis points (2000 = 20 %). */
   /** Sites a signed-in free account can see/order per analysis (paid plans see all). */
   FREE_SITE_LIMIT: z.coerce.number().int().min(1).max(1000).default(12),
@@ -169,22 +171,37 @@ const EnvSchema = z.object({
   /** DEMO ONLY: lets a user credit their own wallet without paying. Refused in production. */
   WALLET_DEMO_TOPUP: z.enum(['true', 'false']).default('false'),
 
-  /** Wallet top-ups: none = off, mock = dev checkout page (refused in production), razorpay = real. */
-  PAYMENT_PROVIDER: z.enum(['none', 'mock', 'razorpay']).default('none'),
+  /** Wallet top-ups: none = off, mock = dev checkout page (refused in production), razorpay/paypal = real. */
+  PAYMENT_PROVIDER: z.enum(['none', 'mock', 'razorpay', 'paypal']).default('none'),
+  PAYMENT_CURRENCY: z.enum(['INR', 'USD']).optional(),
   RAZORPAY_KEY_ID: optionalString,
   RAZORPAY_KEY_SECRET: optionalString,
   RAZORPAY_WEBHOOK_SECRET: optionalString,
-  MIN_TOPUP_MINOR: z.coerce.number().int().min(100).default(10_000),
+  PAYPAL_MODE: z.enum(['sandbox', 'live']).default('sandbox'),
+  PAYPAL_CLIENT_ID: optionalString,
+  PAYPAL_CLIENT_SECRET: optionalString,
+  PAYPAL_WEBHOOK_ID: optionalString,
+  MIN_TOPUP_MINOR: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.coerce.number().int().min(100).optional()),
   MAX_TOPUP_MINOR: z.coerce.number().int().min(100).default(10_000_000),
 
   /** Optional error monitoring (Sentry). Unset = off. */
   SENTRY_DSN: optionalString,
 
   BOT_CONTACT_URL: z.string().url().default('https://linktuno.example/bot'),
+  TURNSTILE_SITE_KEY: optionalString,
   TURNSTILE_SECRET: optionalString,
 });
 
 export type Config = z.infer<typeof EnvSchema>;
+
+export function resolvePaymentCurrency(config: Pick<Config, 'PAYMENT_PROVIDER' | 'PAYMENT_CURRENCY'>): 'INR' | 'USD' {
+  if (config.PAYMENT_PROVIDER === 'paypal') return 'USD';
+  return config.PAYMENT_CURRENCY ?? 'INR';
+}
+
+export function resolveMinTopUp(config: Pick<Config, 'PAYMENT_PROVIDER' | 'PAYMENT_CURRENCY' | 'MIN_TOPUP_MINOR'>): number {
+  return config.MIN_TOPUP_MINOR ?? (resolvePaymentCurrency(config) === 'USD' ? 1_000 : 10_000);
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const cfg = EnvSchema.parse(env);
@@ -203,6 +220,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.PAYMENT_PROVIDER === 'mock') problems.push('PAYMENT_PROVIDER=mock must not be used in production');
     if (cfg.PAYMENT_PROVIDER === 'razorpay' && !(cfg.RAZORPAY_KEY_ID && cfg.RAZORPAY_KEY_SECRET && cfg.RAZORPAY_WEBHOOK_SECRET)) {
       problems.push('PAYMENT_PROVIDER=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');
+    }
+    if (cfg.PAYMENT_PROVIDER === 'paypal' && !(cfg.PAYPAL_CLIENT_ID && cfg.PAYPAL_CLIENT_SECRET && cfg.PAYPAL_WEBHOOK_ID)) {
+      problems.push('PAYMENT_PROVIDER=paypal needs PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET and PAYPAL_WEBHOOK_ID');
+    }
+    if (cfg.PAYMENT_PROVIDER === 'paypal' && cfg.PAYMENT_CURRENCY === 'INR') {
+      problems.push('PAYMENT_PROVIDER=paypal only supports USD (not INR)');
     }
     if (!cfg.DATABASE_URL) problems.push('DATABASE_URL is required');
     if (!cfg.REDIS_URL) problems.push('REDIS_URL is required');

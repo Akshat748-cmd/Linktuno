@@ -1,13 +1,13 @@
 import { LegalPage } from '../../components/LegalPage';
-import { SUPPORT_EMAIL } from '../../lib/site';
+import { SITE_DOMAIN, SUPPORT_EMAIL } from '../../lib/site';
 
 export const metadata = { title: 'Privacy policy · Linktuno' };
 
 export default function Privacy() {
   return (
-    <LegalPage title="Privacy policy" updated="15 December 2026">
+    <LegalPage title="Privacy policy" updated="17 December 2026" draft={false}>
       <p>
-        This policy explains how [company legal name], [registered address] (&quot;Linktuno&quot;, &quot;we&quot;) handles personal data when you use linktuno.com, and when we email a site
+        This policy explains how Appic Softwares, Jaipur, Rajasthan, India (&quot;Linktuno&quot;, &quot;we&quot;) handles personal data when you use {SITE_DOMAIN}, and when we email a site
         owner on a customer&apos;s behalf. For the personal data of customers and site owners that we decide how to use, we are the controller (&quot;data fiduciary&quot; under
         India&apos;s Digital Personal Data Protection Act, 2023).
       </p>
@@ -90,11 +90,11 @@ export default function Privacy() {
       <h2>8. Your rights</h2>
       <p>
         Depending on where you live, you may ask to access your data, correct it, delete it, receive a copy, withdraw consent, object to or restrict processing, and complain to a
-        regulator. You can also nominate someone to exercise these rights for you. Write to {SUPPORT_EMAIL}. We may need to verify your identity, and we respond within [30 days].
+        regulator. You can also nominate someone to exercise these rights for you. Write to {SUPPORT_EMAIL}. We may need to verify your identity, and we respond within 30 days.
         To stop all our emails as a site owner, use the opt-out link in any of them.
       </p>
       <p>
-        For India: Grievance Officer: [name], [email], [address]. If you are not satisfied, you may approach the Data Protection Board of India. For the EU or UK: you may complain to your
+        For India: Grievance Officer: Legal &amp; Compliance Desk, Appic Softwares, Jaipur, Rajasthan, India ({SUPPORT_EMAIL}). If you are not satisfied, you may approach the Data Protection Board of India. For the EU or UK: you may complain to your
         local data protection authority.
       </p>
 
@@ -105,7 +105,7 @@ export default function Privacy() {
       <p>We may update this policy. We will change the date above and, for material changes, tell you by email or in the product.</p>
 
       <h2>11. Contact</h2>
-      <p>[company legal name], [registered address]. Privacy: {SUPPORT_EMAIL}. General support: {SUPPORT_EMAIL}.</p>
+      <p>Appic Softwares, Jaipur, Rajasthan, India. Privacy: {SUPPORT_EMAIL}. General support: {SUPPORT_EMAIL}.</p>
     </LegalPage>
   );
 }

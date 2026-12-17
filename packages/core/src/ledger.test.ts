@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  InMemoryLedgerRepo, LedgerError, buildTx, computeQuote, hold, payout, publisherPayable, refundHold, refundReleased, release, topUp, userAvailable, userHeld,
+  InMemoryLedgerRepo, LedgerError, buildTx, computeQuote, hold, payout, publisherPayable, refundHold, refundReleased, refundToSource, release, topUp, userAvailable, userHeld,
   type LedgerTx,
 } from './ledger';
 import { ORDER_TRANSITIONS, canOrderTransition, isTerminalOrderStatus, MONEY_HELD_STATES, type OrderStatus } from './orders';
@@ -102,6 +102,24 @@ describe('ledger flow', () => {
     await r.append(refundHold(ids));
     expect(await bal(r, userAvailable('u1'))).toBe(2_000_000);
     expect(await bal(r, userHeld('u1'))).toBe(0);
+  });
+
+  it('refunds available balance back to external funding source (per-order flow)', async () => {
+    const r = new InMemoryLedgerRepo();
+    await r.append(topUp({ userId: 'u1', amount: q.total, currency: 'INR', reference: 'payment:p1' }));
+    await r.append(hold(ids));
+    expect(await bal(r, userAvailable('u1'))).toBe(0);
+    expect(await bal(r, userHeld('u1'))).toBe(q.total);
+
+    await r.append(refundHold(ids));
+    await r.append(refundToSource({ userId: 'u1', amount: q.total, currency: 'INR', reference: 'payment:p1' }));
+    expect(await bal(r, userAvailable('u1'))).toBe(0);
+    expect(await bal(r, userHeld('u1'))).toBe(0);
+    expect(await bal(r, 'external:funding')).toBe(0);
+    // Idempotent replay
+    expect(await r.append(refundToSource({ userId: 'u1', amount: q.total, currency: 'INR', reference: 'payment:p1' }))).toEqual({ applied: false });
+    // Over-refund rejected
+    await expect(r.append(refundToSource({ userId: 'u1', amount: 100, currency: 'INR', reference: 'payment:p2' }))).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
   });
 
   it('cannot release or refund money that was never held', async () => {

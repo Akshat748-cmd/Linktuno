@@ -1,3 +1,4 @@
+import type { CaptchaProvider } from '@linktuno/providers';
 import type { ApiErrorBody, SessionResponse, UserView } from '@linktuno/shared-types';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Auth } from '../auth/create-auth';
@@ -64,9 +65,10 @@ export interface AuthRouteDeps {
   auth: Auth;
   config: Config;
   limiter: Limiter;
+  captcha: CaptchaProvider;
 }
 
-export function registerAuthRoutes(app: FastifyInstance, { auth, config, limiter }: AuthRouteDeps): void {
+export function registerAuthRoutes(app: FastifyInstance, { auth, config, limiter, captcha }: AuthRouteDeps): void {
   app.get('/api/auth/me', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     const user = await resolveSessionUser(req, auth);
@@ -76,6 +78,7 @@ export function registerAuthRoutes(app: FastifyInstance, { auth, config, limiter
 
   app.get('/api/auth/providers', async () => ({
     google: Boolean(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET),
+    turnstileSiteKey: config.TURNSTILE_SECRET && config.TURNSTILE_SITE_KEY ? config.TURNSTILE_SITE_KEY : null,
   }));
 
   // Everything else under /api/auth/* is handled by better-auth.
@@ -94,21 +97,33 @@ export function registerAuthRoutes(app: FastifyInstance, { auth, config, limiter
           return reply.code(429).send(err('RATE_LIMITED', 'Too many attempts. Please wait a few minutes and try again.'));
         }
       }
+      if (req.method === 'POST' && path === '/api/auth/sign-up/email') {
+        const rawBody = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const captchaToken = typeof rawBody.captchaToken === 'string' ? rawBody.captchaToken : undefined;
+        const human = await captcha.verify(captchaToken, req.ip);
+        if (!human) return reply.code(403).send(err('CAPTCHA_FAILED', 'Please complete the verification and try again.'));
+        if ('captchaToken' in rawBody) {
+          const rest = { ...rawBody };
+          delete rest.captchaToken;
+          return forwardToAuth(auth, config, req, reply, rest);
+        }
+      }
       return forwardToAuth(auth, config, req, reply);
     },
   });
 }
 
-async function forwardToAuth(auth: Auth, config: Config, req: FastifyRequest, reply: FastifyReply) {
+async function forwardToAuth(auth: Auth, config: Config, req: FastifyRequest, reply: FastifyReply, overrideBody?: unknown) {
   const headers = toHeaders(req.headers);
   // The library derives URLs/origin from the request; present it under the public origin.
   const url = new URL(req.url, config.PUBLIC_URL);
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
   if (hasBody) headers.set('content-type', 'application/json');
+  const payload = overrideBody !== undefined ? overrideBody : (req.body ?? {});
   const request = new Request(url, {
     method: req.method,
     headers,
-    ...(hasBody ? { body: JSON.stringify(req.body ?? {}) } : {}),
+    ...(hasBody ? { body: JSON.stringify(payload) } : {}),
   });
 
   const res = await auth.handler(request);

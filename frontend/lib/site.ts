@@ -1,2 +1,3 @@
-/** Public contact address shown on the site. Set NEXT_PUBLIC_SUPPORT_EMAIL at build time; the default is a placeholder on a reserved domain. */
-export const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? 'support@linktuno.example';
+/** Public contact address and site domain shown across the site & legal pages. */
+export const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? 'linktuno.app@gmail.com';
+export const SITE_DOMAIN = process.env.NEXT_PUBLIC_SITE_DOMAIN ?? 'link.appicsoftwares.in';

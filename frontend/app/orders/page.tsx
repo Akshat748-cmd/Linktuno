@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../components/AuthModal';
-import { ApiError, getWallet, listOrders, startCheckout, topUpWallet, type OrderView, type WalletView } from '../../lib/api';
+import { ApiError, capturePayment, getWallet, listOrders, startCheckout, topUpWallet, type OrderView, type WalletView } from '../../lib/api';
 import { money, STATUS_LABEL } from '../../lib/orders-ui';
 
 export default function OrdersPage() {
@@ -14,21 +14,56 @@ export default function OrdersPage() {
   const [amount, setAmount] = useState('5000');
   const [paying, setPaying] = useState(false);
   const [paidBanner, setPaidBanner] = useState(false);
+  const [cancelBanner, setCancelBanner] = useState(false);
+  const [captureState, setCaptureState] = useState<'capturing' | 'done' | null>(null);
+  const amountEditedRef = useRef(false);
+  const capturedRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const [o, w] = await Promise.all([listOrders(), getWallet()]);
       setOrders(o.orders);
       setWallet(w);
+      if (!amountEditedRef.current) {
+        setAmount(w.currency === 'USD' ? String(Math.max(50, Math.ceil(w.minTopUp / 100))) : '5000');
+      }
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not load your orders.');
     }
   }, []);
-  // Back from the payment page: the wallet is credited by the provider's webhook, so poll until it shows up.
+
+  // Handle return redirects from payment providers (Razorpay or PayPal).
   useEffect(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('paid')) setPaidBanner(true);
-  }, []);
+    if (loading || !user || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('cancelled')) {
+      setCancelBanner(true);
+      window.history.replaceState({}, '', '/orders');
+      return;
+    }
+    const paidId = params.get('paid');
+    if (!paidId) return;
+    if (params.has('token')) {
+      if (capturedRef.current === paidId) return;
+      capturedRef.current = paidId;
+      setCaptureState('capturing');
+      capturePayment(paidId)
+        .then((res) => {
+          if (res.status === 'succeeded') setCaptureState('done');
+          else setCaptureState(null);
+          void load();
+          window.history.replaceState({}, '', '/orders');
+        })
+        .catch((e) => {
+          setCaptureState(null);
+          setError(e instanceof ApiError ? e.message : 'Could not confirm your PayPal payment.');
+        });
+    } else {
+      setPaidBanner(true);
+    }
+  }, [loading, user, load]);
+
   async function pay() {
     if (!wallet) return;
     const minor = Number(amount) * 100;
@@ -46,6 +81,7 @@ export default function OrdersPage() {
       setPaying(false);
     }
   }
+
   useEffect(() => {
     if (!user) return;
     void load();
@@ -70,28 +106,53 @@ export default function OrdersPage() {
       {needsYou > 0 && <p className="res-sub"><strong>{needsYou}</strong> quote{needsYou > 1 ? 's' : ''} waiting for your approval.</p>}
 
       <section className="card glass">
-        <h2>Wallet</h2>
+        <h2>{wallet?.perOrderCheckout && wallet.available === 0 && wallet.held === 0 && !wallet.demoTopUp ? 'Payments' : 'Wallet'}</h2>
         {wallet ? (
-          <>
-            <dl className="kv">
-              <dt>Available</dt><dd>{money(wallet.available, wallet.currency)}</dd>
-              <dt>Held for active orders</dt><dd>{money(wallet.held, wallet.currency)}</dd>
-            </dl>
-            {paidBanner && <p className="hint">Payment received? Your balance updates within a minute of the bank confirming it.</p>}
-            {wallet.checkout && (
-              <div className="inline-form">
-                <input aria-label="Amount to add in rupees" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />
-                <button className="btn btn-primary" disabled={paying} onClick={() => void pay()}>{paying ? 'Opening…' : 'Add funds'}</button>
-              </div>
-            )}
-            {wallet.demoTopUp && (
-              <div className="inline-form">
-                <input aria-label="Demo top-up amount in rupees" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />
-                <button className="btn" onClick={() => void topUpWallet(Number(amount) * 100).then(load).catch((e) => setError(e instanceof ApiError ? e.message : 'Top-up failed.'))}>Add demo funds</button>
-                <span className="muted">Demo only: no real payment.</span>
-              </div>
-            )}
-          </>
+          wallet.perOrderCheckout && wallet.available === 0 && wallet.held === 0 && !wallet.demoTopUp ? (
+            <p className="sub">
+              You pay per order once a publisher quotes a price — no wallet top-up needed. Cancelled or unverified orders refund automatically back to your PayPal / card.
+            </p>
+          ) : (
+            <>
+              <dl className="kv">
+                <dt>Available</dt><dd>{money(wallet.available, wallet.currency)}</dd>
+                <dt>Held for active orders</dt><dd>{money(wallet.held, wallet.currency)}</dd>
+              </dl>
+              {captureState === 'capturing' && <p className="hint">Confirming your PayPal payment…</p>}
+              {captureState === 'done' && <p className="hint">Payment confirmed! Your wallet balance has been updated.</p>}
+              {cancelBanner && <p className="hint">Payment was cancelled. No funds were charged.</p>}
+              {paidBanner && <p className="hint">Payment received? Your balance updates within a minute of the bank confirming it.</p>}
+              {wallet.checkout && (
+                <div className="inline-form">
+                  <input
+                    aria-label={`Amount to add in ${wallet.currency}`}
+                    inputMode="numeric"
+                    value={amount}
+                    onChange={(e) => {
+                      amountEditedRef.current = true;
+                      setAmount(e.target.value.replace(/\D/g, ''));
+                    }}
+                  />
+                  <button className="btn btn-primary" disabled={paying} onClick={() => void pay()}>{paying ? 'Opening…' : 'Add funds'}</button>
+                </div>
+              )}
+              {wallet.demoTopUp && (
+                <div className="inline-form">
+                  <input
+                    aria-label={`Demo top-up amount in ${wallet.currency}`}
+                    inputMode="numeric"
+                    value={amount}
+                    onChange={(e) => {
+                      amountEditedRef.current = true;
+                      setAmount(e.target.value.replace(/\D/g, ''));
+                    }}
+                  />
+                  <button className="btn" onClick={() => void topUpWallet(Number(amount) * 100).then(load).catch((e) => setError(e instanceof ApiError ? e.message : 'Top-up failed.'))}>Add demo funds</button>
+                  <span className="muted">Demo only: no real payment.</span>
+                </div>
+              )}
+            </>
+          )
         ) : <p className="sub">Loading…</p>}
       </section>
 

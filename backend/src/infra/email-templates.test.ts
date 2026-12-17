@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { extractFirstUrl } from './mailer';
-import { escapeHtml, renderOutreachEmail, renderResetPasswordEmail, renderVerifyEmail, safeHttpUrl } from './email-templates';
+import { escapeHtml, renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail, renderResetPasswordEmail, renderVerifyEmail, safeHttpUrl } from './email-templates';
 
 describe('email templates', () => {
   it('escapes HTML entities and blocks non-http(s) URLs', () => {
@@ -67,5 +67,52 @@ describe('email templates', () => {
     expect(free.html).toContain('Writing samples');
     expect(free.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(free.html).not.toContain('<img src=x');
+  });
+
+  it('renderQuoteReadyEmail renders USD breakdown and CTA URL for buyer', () => {
+    const out = renderQuoteReadyEmail({
+      appName: 'Linktuno',
+      publisherDomain: 'pubblog.com',
+      kind: 'paid',
+      currency: 'USD',
+      publisherPriceMinor: 1_000,
+      feeMinor: 500,
+      totalMinor: 1_500,
+      orderUrl: 'https://link.appicsoftwares.in/orders/ord-1',
+      note: 'Delivery in 3 days',
+      supportEmail: 'linktuno.app@gmail.com',
+    });
+    expect(out.subject).toBe('Quote ready from pubblog.com ($15.00)');
+    expect(out.html).toContain('Quote Ready');
+    expect(out.html).toContain('$10.00');
+    expect(out.html).toContain('$5.00');
+    expect(out.html).toContain('$15.00');
+    expect(out.html).toContain('Delivery in 3 days');
+    expect(out.html).toContain('href="https://link.appicsoftwares.in/orders/ord-1"');
+    expect(out.text).toContain('https://link.appicsoftwares.in/orders/ord-1');
+  });
+
+  it('renderOrderApprovedEmail renders escrow payout, anchor/brief, and Publish CTA for publisher', () => {
+    const out = renderOrderApprovedEmail({
+      appName: 'Linktuno',
+      platformAddress: 'Linktuno, India',
+      buyerDomain: 'abccompany.com',
+      targetDomain: 'pubblog.com',
+      kind: 'paid',
+      currency: 'USD',
+      publisherPriceMinor: 1_000,
+      targetUrl: 'https://abccompany.com/cloud',
+      anchorText: 'ABC Cloud <API>',
+      articleBrief: 'Include architecture benchmarks.',
+      replyUrl: 'https://link.appicsoftwares.in/p/ord-1/sig',
+      unsubUrl: 'https://link.appicsoftwares.in/api/outreach/unsubscribe/ord-1/sig',
+      supportEmail: 'linktuno.app@gmail.com',
+    });
+    expect(out.subject).toContain('Escrow funded ($10.00)');
+    expect(out.html).toContain('Publish &amp; Submit Live URL');
+    expect(out.html).toContain('ABC Cloud &lt;API&gt;');
+    expect(out.html).toContain('Include architecture benchmarks.');
+    expect(out.html).toContain('href="https://link.appicsoftwares.in/p/ord-1/sig"');
+    expect(out.text).toContain('https://abccompany.com/cloud');
   });
 });

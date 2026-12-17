@@ -5,9 +5,10 @@ import type { EmailProvider } from '@linktuno/providers';
 import type { Pool } from 'pg';
 import type { CampaignStore } from '../campaign-store';
 import type { Config } from '../config';
-import { renderOutreachEmail } from '../infra/email-templates';
+import { renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail } from '../infra/email-templates';
+import type { Mailer } from '../infra/mailer';
 import type { AnalysisStore } from '../store';
-import type { Order, OrderService } from './order-service';
+import { OrderError, type Order, type OrderService } from './order-service';
 import type { PublisherCatalogEntry, PublisherCatalogRepo } from './publisher-catalog';
 
 export type OutreachResult =
@@ -75,6 +76,7 @@ export interface PublisherReplyView {
   anchorText: string | null;
   articleBrief: string | null;
   publisherPrice: number | null;
+  liveUrl: string | null;
   catalog: PublisherCatalogEntry | null;
 }
 
@@ -99,6 +101,7 @@ export type PublisherReplyInput =
       turnaroundDays?: number | null;
       notes?: string;
     }
+  | { action: 'mark_published'; liveUrl: string }
   | { action: 'decline'; notes?: string }
   | { action: 'unsubscribe' };
 
@@ -126,38 +129,50 @@ export class OutreachService {
       analyses: AnalysisStore;
       campaigns: Pick<CampaignStore, 'isSuppressed' | 'suppress'>;
       email: EmailProvider;
+      mailer?: Mailer;
       config: OutreachConfig;
       log: Log;
     },
   ) {}
 
+  private async resolvePublisherEmail(order: Order): Promise<{ email: string; analysisDomain: string | null } | null> {
+    const analysis = order.analysisId ? await this.d.analyses.get(order.analysisId) : null;
+    const analysisDomain = analysis?.analysedDomain ?? null;
+    if (order.contactEmailOverride) {
+      return { email: order.contactEmailOverride, analysisDomain };
+    }
+    const targetEmail = analysis?.targets.find((t) => t.domain === order.domain)?.contactEmail ?? null;
+    return targetEmail ? { email: targetEmail, analysisDomain } : null;
+  }
+
   async send(order: Order): Promise<OutreachResult> {
-    const { pool, orders, catalog, analyses, campaigns, email, config } = this.d;
+    const { pool, orders, catalog, campaigns, email, config } = this.d;
     if (order.status !== 'matched') return { sent: false, reason: 'NOT_MATCHED' };
 
-    // Supply flywheel: if this publisher already opted into the catalog with a matching paid rate, quote instantly without sending another cold email.
-    if (catalog && order.kind === 'paid') {
+    // Supply flywheel: if this publisher already opted into the catalog with a matching paid rate, quote instantly without sending another cold email (skipped when custom override is used for 3-role testing).
+    if (catalog && order.kind === 'paid' && !order.contactEmailOverride) {
       const cat = await catalog.get(order.domain);
       if (cat?.acceptsPaid && cat.paidPriceMinor !== null && cat.currency === order.currency) {
         await orders.contacted(order.id);
-        await orders.recordQuote(order.id, cat.paidPriceMinor, 'publisher', { note: 'instant catalog rate' });
+        const quoted = await orders.recordQuote(order.id, cat.paidPriceMinor, 'publisher', { note: 'instant catalog rate' });
+        await this.notifyBuyerQuoteReady(quoted);
         return { sent: false, reason: 'CATALOG_QUOTED' };
       }
     }
 
     if (config.SENDING_ENABLED !== 'true') return { sent: false, reason: 'SENDING_DISABLED' };
 
-    const analysis = order.analysisId ? await analyses.get(order.analysisId) : null;
-    const target = analysis?.targets.find((t) => t.domain === order.domain);
-    if (!analysis || !target?.contactEmail) return { sent: false, reason: 'NO_CONTACT' };
-    const { hash, kid } = hashEmail(target.contactEmail, config.HASH_SECRET);
+    const resolved = await this.resolvePublisherEmail(order);
+    if (!resolved) return { sent: false, reason: 'NO_CONTACT' };
+    const { hash, kid } = hashEmail(resolved.email, config.HASH_SECRET);
     if (await campaigns.isSuppressed(hash)) return { sent: false, reason: 'SUPPRESSED' };
-    if (config.RECIPIENT_COOLDOWN_DAYS > 0) {
+    if (!order.contactEmailOverride && config.RECIPIENT_COOLDOWN_DAYS > 0) {
       const recent = await pool.query("select 1 from order_messages where recipient_hash = $1 and direction = 'out' and created_at > now() - make_interval(days => $2) limit 1", [hash, config.RECIPIENT_COOLDOWN_DAYS]);
       if (recent.rowCount) return { sent: false, reason: 'RECENTLY_CONTACTED' };
     }
 
-    const site = registrableDomain(analysis.analysedDomain) ?? analysis.analysedDomain;
+    const rawDomain = resolved.analysisDomain ?? (order.targetUrl ? new URL(order.targetUrl).hostname.replace(/^www\./, '') : 'customer');
+    const site = registrableDomain(rawDomain) ?? rawDomain;
     const base = config.PUBLIC_URL.replace(/\/$/, '');
     const unsubUrl = `${base}/api/outreach/unsubscribe/${order.id}/${unsubscribeSig(config.HASH_SECRET, order.id)}`;
     const replyUrl = `${base}/p/${order.id}/${replySig(config.HASH_SECRET, order.id)}`;
@@ -182,7 +197,7 @@ export class OutreachService {
 
     const { messageId } = await email.send(
       {
-        to: config.DEV_OUTREACH_TO ?? target.contactEmail,
+        to: order.contactEmailOverride ?? config.DEV_OUTREACH_TO ?? resolved.email,
         replyTo: buildReplyTo(order.id, config),
         subject,
         text,
@@ -197,6 +212,87 @@ export class OutreachService {
     );
     await orders.contacted(order.id);
     return { sent: true, messageId };
+  }
+
+  /** Sends a transactional email to the buyer as soon as a quote is recorded. */
+  async notifyBuyerQuoteReady(order: Order, note?: string | null): Promise<{ sent: boolean }> {
+    const { pool, mailer, config } = this.d;
+    if (!mailer || order.status !== 'quoted') return { sent: false };
+    try {
+      const r = await pool.query<{ email: string }>('select email from users where id = $1', [order.userId]);
+      const buyerEmail = r.rows[0]?.email;
+      if (!buyerEmail) return { sent: false };
+      const orderUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/orders/${order.id}`;
+      const rendered = renderQuoteReadyEmail({
+        appName: config.PLATFORM_NAME,
+        publisherDomain: order.domain,
+        kind: order.kind,
+        currency: order.currency,
+        publisherPriceMinor: order.publisherPrice,
+        feeMinor: order.fee,
+        totalMinor: order.total,
+        orderUrl,
+        note,
+        supportEmail: config.SUPPORT_EMAIL,
+      });
+      await mailer.send({ to: buyerEmail, subject: rendered.subject, text: rendered.text, html: rendered.html });
+      return { sent: true };
+    } catch (e) {
+      this.d.log.error({ err: e, orderId: order.id }, 'buyer quote notification failed');
+      return { sent: false };
+    }
+  }
+
+  /** Sends the 2nd publisher email when buyer payment / approval locks escrow (`held`). */
+  async sendApprovedNotice(order: Order): Promise<{ sent: boolean; messageId?: string }> {
+    const { pool, campaigns, email, config } = this.d;
+    if (order.status !== 'held' || config.SENDING_ENABLED !== 'true') return { sent: false };
+    try {
+      const resolved = await this.resolvePublisherEmail(order);
+      if (!resolved) return { sent: false };
+      const { hash, kid } = hashEmail(resolved.email, config.HASH_SECRET);
+      if (await campaigns.isSuppressed(hash)) return { sent: false };
+      const rawDomain = resolved.analysisDomain ?? (order.targetUrl ? new URL(order.targetUrl).hostname.replace(/^www\./, '') : 'customer');
+      const buyerDomain = registrableDomain(rawDomain) ?? rawDomain;
+      const base = config.PUBLIC_URL.replace(/\/$/, '');
+      const replyUrl = `${base}/p/${order.id}/${replySig(config.HASH_SECRET, order.id)}`;
+      const unsubUrl = `${base}/api/outreach/unsubscribe/${order.id}/${unsubscribeSig(config.HASH_SECRET, order.id)}`;
+      const targetUrl = order.targetUrl ?? `https://${buyerDomain}`;
+      const rendered = renderOrderApprovedEmail({
+        appName: config.PLATFORM_NAME,
+        platformAddress: config.PLATFORM_ADDRESS,
+        buyerDomain,
+        targetDomain: order.domain,
+        kind: order.kind,
+        currency: order.currency,
+        publisherPriceMinor: order.publisherPrice,
+        targetUrl,
+        anchorText: order.anchorText,
+        articleBrief: order.articleBrief,
+        replyUrl,
+        unsubUrl,
+        supportEmail: config.SUPPORT_EMAIL,
+      });
+      const { messageId } = await email.send(
+        {
+          to: order.contactEmailOverride ?? config.DEV_OUTREACH_TO ?? resolved.email,
+          replyTo: buildReplyTo(order.id, config),
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html,
+          headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', 'X-Linktuno-Order': order.id },
+        },
+        { idempotencyKey: `order-approved:${order.id}` },
+      );
+      await pool.query(
+        "insert into order_messages (order_id, direction, recipient_hash, hash_kid, subject, body, external_id, provider_message_id) values ($1,'out',$2,$3,$4,$5,$6,$7) on conflict (external_id) do nothing",
+        [order.id, hash, kid, rendered.subject, rendered.text, `approved:${order.id}`, messageId],
+      );
+      return { sent: true, messageId };
+    } catch (e) {
+      this.d.log.error({ err: e, orderId: order.id }, 'publisher approved notification failed');
+      return { sent: false };
+    }
   }
 
   /** Read-only view for the 1-click publisher reply card (`/p/:orderId/:sig`). Never mutates state on GET. */
@@ -226,6 +322,7 @@ export class OutreachService {
       anchorText: order.anchorText,
       articleBrief: order.articleBrief,
       publisherPrice: order.publisherPrice,
+      liveUrl: order.liveUrl,
       catalog: cat,
     };
   }
@@ -247,6 +344,13 @@ export class OutreachService {
       return cur;
     }
 
+    if (input.action === 'mark_published') {
+      if (cur.status !== 'held') {
+        throw new OrderError('BAD_TRANSITION', 'Only escrow-funded (held) orders can accept a live URL submission.');
+      }
+      return await orders.markPublished(orderId, input.liveUrl, 'publisher');
+    }
+
     if (cur.status === 'matched') {
       await orders.contacted(orderId);
     }
@@ -255,7 +359,7 @@ export class OutreachService {
     const turnaround = input.turnaroundDays && input.turnaroundDays > 0 ? Math.min(90, Math.round(input.turnaroundDays)) : null;
 
     if (input.action === 'quote') {
-      if (catalog) {
+      if (catalog && !cur.contactEmailOverride) {
         await catalog.upsert({
           domain: cur.domain,
           acceptsPaid: true,
@@ -274,12 +378,14 @@ export class OutreachService {
         }
         return await orders.get(orderId);
       }
-      return await orders.recordQuote(orderId, input.priceMinor, 'publisher', { ...(cleanNote ? { note: cleanNote } : {}) });
+      const updated = await orders.recordQuote(orderId, input.priceMinor, 'publisher', { ...(cleanNote ? { note: cleanNote } : {}) });
+      await this.notifyBuyerQuoteReady(updated, cleanNote);
+      return updated;
     }
 
     if (input.action === 'accept_exchange') {
       const wantUrl = input.exchangeWantUrl ? sanitizeScraped(input.exchangeWantUrl, 500) : null;
-      if (catalog) {
+      if (catalog && !cur.contactEmailOverride) {
         await catalog.upsert({
           domain: cur.domain,
           acceptsExchange: true,
@@ -288,14 +394,16 @@ export class OutreachService {
           notes: cleanNote,
         });
       }
-      return await orders.recordQuote(orderId, 0, 'publisher', {
+      const updated = await orders.recordQuote(orderId, 0, 'publisher', {
         ...(wantUrl ? { note: `swap back to ${wantUrl}` } : cleanNote ? { note: cleanNote } : {}),
       });
+      await this.notifyBuyerQuoteReady(updated, cleanNote);
+      return updated;
     }
 
     // accept_free
     const chosenTopic = sanitizeScraped(input.acceptedTopic, 160);
-    if (catalog) {
+    if (catalog && !cur.contactEmailOverride) {
       await catalog.upsert({
         domain: cur.domain,
         acceptsFree: true,
@@ -303,10 +411,12 @@ export class OutreachService {
         notes: cleanNote,
       });
     }
-    return await orders.recordQuote(orderId, 0, 'publisher', {
+    const updated = await orders.recordQuote(orderId, 0, 'publisher', {
       acceptedTopic: chosenTopic,
       note: `topic: ${chosenTopic}`,
     });
+    await this.notifyBuyerQuoteReady(updated, cleanNote);
+    return updated;
   }
 
   /**
@@ -341,11 +451,17 @@ export class OutreachService {
   /** Publisher clicked "opt out": suppress the address for everyone and close the order. */
   async unsubscribe(orderId: string): Promise<boolean> {
     const { pool, orders, analyses, campaigns, config } = this.d;
-    const o = await pool.query<{ analysis_id: string | null; domain: string; status: string }>('select analysis_id, domain, status from orders where id = $1', [orderId]);
+    const o = await pool.query<{ analysis_id: string | null; domain: string; status: string; contact_email_override: string | null }>(
+      'select analysis_id, domain, status, contact_email_override from orders where id = $1',
+      [orderId],
+    );
     const row = o.rows[0];
-    if (!row?.analysis_id) return false;
-    const analysis = await analyses.get(row.analysis_id);
-    const email = analysis?.targets.find((t) => t.domain === row.domain)?.contactEmail;
+    if (!row) return false;
+    let email = row.contact_email_override;
+    if (!email && row.analysis_id) {
+      const analysis = await analyses.get(row.analysis_id);
+      email = analysis?.targets.find((t) => t.domain === row.domain)?.contactEmail ?? null;
+    }
     if (!email) return false;
     const { hash, kid } = hashEmail(email, config.HASH_SECRET);
     await campaigns.suppress(hash, kid, 'unsubscribed');

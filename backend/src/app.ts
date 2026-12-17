@@ -24,7 +24,7 @@ import { InlineRunner, type AnalysisRunner } from './analysis/runner';
 import { InMemoryAccountStore, type AccountStore } from './account-store';
 import { InMemoryCampaignStore, type CampaignStore } from './campaign-store';
 import { createAuth, type Auth } from './auth/create-auth';
-import type { Config } from './config';
+import { resolvePaymentCurrency, type Config } from './config';
 import { MemoryLimiter, type Limiter } from './infra/limiter';
 import { ConsoleMailer, type Mailer } from './infra/mailer';
 import { QuotaAlertService, withEmailProviderQuota, withMailerQuota } from './infra/quota-alerts';
@@ -38,7 +38,7 @@ import { PublisherCatalogRepo } from './orders/publisher-catalog';
 import { registerOutreachRoutes } from './routes/outreach';
 import { createEmailProvider } from './infra/email-provider';
 import { registerMarketplaceRoutes } from './routes/marketplace';
-import { OrderService } from './orders/order-service';
+import { OrderError, OrderService } from './orders/order-service';
 import type { EmailEventType } from './campaign-store';
 import { captureError } from './infra/monitoring';
 import { createLinkChecker } from './orders/link-check';
@@ -189,7 +189,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if ((error.statusCode ?? 500) >= 500) captureError(error, { route: req.routeOptions?.url, method: req.method });
   });
 
-  registerAuthRoutes(app, { auth, config, limiter });
+  registerAuthRoutes(app, { auth, config, limiter, captcha: providers.captcha });
   registerAccountRoutes(app, { auth, accounts, fetcher, limiter });
   registerCampaignRoutes(app, { auth, config, store, accounts, campaigns, fetcher });
   let onUnmatchedEvent: ((ev: { messageId: string; type: EmailEventType }) => Promise<unknown>) | undefined;
@@ -206,10 +206,31 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         ...(config.MAX_FEE_USD_MINOR > 0 ? { USD: config.MAX_FEE_USD_MINOR } : {}),
       },
     });
-    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: trackedEmailProvider, config, log: app.log });
+    const paymentProvider = createPaymentProvider(config);
+    const ledger = new PgLedgerRepo(pool);
+    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: trackedEmailProvider, mailer, config, log: app.log });
+    const paymentService = paymentProvider
+      ? new PaymentService(
+          pool,
+          ledger,
+          paymentProvider,
+          config.PUBLIC_URL,
+          resolvePaymentCurrency(config),
+          async (orderId, userId) => {
+            try {
+              const o = await orders.approve(orderId, userId);
+              await outreach.sendApprovedNotice(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'approved publisher notice failed'));
+            } catch (e) {
+              // Concurrent webhook + browser capture or already-approved order: safe to ignore BAD_TRANSITION.
+              if (!(e instanceof OrderError && e.code === 'BAD_TRANSITION')) throw e;
+            }
+          },
+        )
+      : null;
+
     registerMarketplaceRoutes(app, {
       auth, config, store, accounts, orders, providers, spend, siteLimitFor,
-      ledger: new PgLedgerRepo(pool),
+      ledger,
       linkChecker: createLinkChecker(fetcher),
       // First email goes out as soon as the order is placed; a failure is logged and the operator can retry from the queue.
       onOrderPlaced: deps.onOrderPlaced ?? (async (o) => {
@@ -219,13 +240,34 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
           app.log.error({ err: e, orderId: o.id }, 'outreach failed');
         }
       }),
+      onOrderQuoted: async (o) => {
+        await outreach.notifyBuyerQuoteReady(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'buyer quote alert failed'));
+      },
+      onOrderApproved: async (o) => {
+        await outreach.sendApprovedNotice(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'approved publisher notice failed'));
+      },
+      onOrderRefunded: paymentService
+        ? async (o) => {
+            try {
+              await paymentService.refundOrderPayment(o.id, `Order ${o.status}`);
+            } catch (e) {
+              app.log.error({ err: e, orderId: o.id }, 'order refund-to-source failed');
+            }
+          }
+        : undefined,
     });
-    const payouts = new PayoutService(pool, new PgLedgerRepo(pool), createCipher(config), config.PAYOUT_COOLING_DAYS);
+    const payouts = new PayoutService(pool, ledger, createCipher(config), config.PAYOUT_COOLING_DAYS);
     registerOutreachRoutes(app, { auth, config, outreach, payouts });
     registerPayoutRoutes(app, { auth, config, payouts });
     onUnmatchedEvent = (ev) => outreach.recordDelivery(ev.messageId, ev.type);
-    const paymentProvider = createPaymentProvider(config);
-    if (paymentProvider) registerPaymentRoutes(app, { auth, config, payments: new PaymentService(pool, new PgLedgerRepo(pool), paymentProvider, config.PUBLIC_URL) });
+    if (paymentService) {
+      registerPaymentRoutes(app, {
+        auth,
+        config,
+        payments: paymentService,
+        orders,
+      });
+    }
   }
 
   const sendMode = deps.sendMode ?? 'inline';

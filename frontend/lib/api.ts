@@ -115,9 +115,12 @@ export function takeResetReturn(): string {
   return '/';
 }
 
-export const signup = async (email: string, password: string): Promise<AuthResult> => {
+export const signup = async (email: string, password: string, captchaToken?: string): Promise<AuthResult> => {
   const name = email.split('@')[0] || 'User';
-  await request('/api/auth/sign-up/email', json({ email, password, name, callbackURL: currentPath() }));
+  await request(
+    '/api/auth/sign-up/email',
+    json({ email, password, name, callbackURL: currentPath(), ...(captchaToken ? { captchaToken } : {}) }),
+  );
   return getMe().then((r) => ({ user: r.user as UserView }));
 };
 
@@ -139,7 +142,7 @@ export const resetPassword = (newPassword: string, token: string) =>
 export const resendVerification = (email: string) =>
   request<unknown>('/api/auth/send-verification-email', json({ email, callbackURL: currentPath() }));
 
-export const getProviders = () => request<{ google: boolean }>('/api/auth/providers');
+export const getProviders = () => request<{ google: boolean; turnstileSiteKey: string | null }>('/api/auth/providers');
 
 export const startGoogle = async () => {
   const res = await request<{ url?: string }>('/api/auth/sign-in/social', json({ provider: 'google', callbackURL: currentPath() }));
@@ -201,7 +204,7 @@ export interface OrderView {
   targetUrl: string | null;
 }
 export interface OrderEventView { from: OrderStatus | null; to: OrderStatus; actor: string; note: string | null; at: string }
-export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean; checkout: boolean; minTopUp: number; maxTopUp: number }
+export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean; checkout: boolean; perOrderCheckout?: boolean; allowCustomOutreachEmail?: boolean; minTopUp: number; maxTopUp: number }
 export interface OrderMessageView { direction: 'in' | 'out'; from?: string | null; subject: string; body: string; at: string }
 
 export interface PublisherReplyCardView {
@@ -219,6 +222,7 @@ export interface PublisherReplyCardView {
   anchorText: string | null;
   articleBrief: string | null;
   publisherPrice: number | null;
+  liveUrl?: string | null;
   /** True when payout details are already saved for this site (null when payouts are not enabled). */
   payoutOnFile?: boolean | null;
 }
@@ -242,7 +246,13 @@ export const getTopicIdeas = (analysisId: string) =>
 export const getWallet = () => request<WalletView>('/api/wallet');
 export const topUpWallet = (amount: number) => request<{ available: number }>('/api/wallet/top-up', json({ amount }));
 export const startCheckout = (amount: number) => request<{ paymentId: string; checkoutUrl: string }>('/api/wallet/checkout', json({ amount }));
-export const getPayment = (id: string) => request<{ id: string; status: 'created' | 'succeeded' | 'failed'; amount: number; currency: 'INR' | 'USD'; provider: string }>(`/api/payments/${id}`);
+export const getPayment = (id: string) => request<{ id: string; status: 'created' | 'succeeded' | 'failed' | 'refunded'; amount: number; currency: 'INR' | 'USD'; provider: string }>(`/api/payments/${id}`);
+export const capturePayment = (id: string) =>
+  request<{ id: string; status: 'created' | 'succeeded' | 'failed' | 'refunded'; amount: number; currency: 'INR' | 'USD'; provider: string }>(
+    `/api/payments/${id}/capture`,
+    json({}),
+  );
+export const startOrderCheckout = (id: string) => request<{ paymentId: string; checkoutUrl: string }>(`/api/orders/${id}/checkout`, json({}));
 export const mockCompletePayment = (id: string) => request<{ status: string }>(`/api/payments/${id}/mock-complete`, json({}));
 export const placeOrders = (body: {
   analysisId: string;
@@ -250,6 +260,7 @@ export const placeOrders = (body: {
   kind: OrderKind;
   targetUrl: string;
   budgets: Record<string, number>;
+  customEmails?: Record<string, string>;
   exchangeUrls: string[];
   pitchTopics?: string[];
   sampleUrls?: string[];

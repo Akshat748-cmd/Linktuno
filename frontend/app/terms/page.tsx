@@ -1,20 +1,20 @@
 import Link from 'next/link';
 import { LegalPage } from '../../components/LegalPage';
-import { SUPPORT_EMAIL } from '../../lib/site';
+import { SITE_DOMAIN, SUPPORT_EMAIL } from '../../lib/site';
 
 export const metadata = { title: 'Terms of service · Linktuno' };
 
 export default function Terms() {
   return (
-    <LegalPage title="Terms of service" updated="15 December 2026">
+    <LegalPage title="Terms of service" updated="17 December 2026" draft={false}>
       <p>
-        These terms are a contract between you and [company legal name], [registered address] (&quot;Linktuno&quot;, &quot;we&quot;, &quot;us&quot;). They apply to every visitor, customer
-        and site owner who uses linktuno.com or our emails. If you do not agree, do not use the service.
+        These terms are a contract between you and Appic Softwares, Jaipur, Rajasthan, India (&quot;Linktuno&quot;, &quot;we&quot;, &quot;us&quot;). They apply to every visitor, customer
+        and site owner who uses {SITE_DOMAIN} or our emails. If you do not agree, do not use the service.
       </p>
 
       <h2>1. The service in short</h2>
       <p>
-        Linktuno is a managed marketplace for links. We analyse your website, suggest sites in your niche that rank above you, and contact the owners of the sites you choose, on your
+        Linktuno is a managed marketplace for editorial guest posts, sponsored placements, and publisher collaborations. We analyse your website, suggest sites in your niche that rank above you, and contact the owners of the sites you choose, on your
         behalf. A site owner can answer with a price (a paid placement), a condition (a link exchange) or an agreement to publish for free (an editorial placement). You approve what you
         want. We then verify the published link ourselves and settle the money.
       </p>
@@ -40,31 +40,31 @@ export default function Terms() {
       <ol>
         <li><strong>Request.</strong> You choose sites and an order type, and may set a budget, an anchor text and a brief. We contact each site owner for you.</li>
         <li><strong>Quote.</strong> For paid orders you see the full price (the site owner&apos;s price plus our fee) before anything is held.</li>
-        <li><strong>Approval and hold.</strong> When you approve a quote, the total is moved from your available balance into escrow. It stays yours until the link is verified.</li>
+        <li><strong>Approval and payment hold.</strong> When you approve a quote, you pay the exact order total via our checkout provider (or from any existing wallet balance). The funds stay protected in order escrow until the live link is verified.</li>
         <li><strong>Publication.</strong> The site owner publishes your link on the agreed page.</li>
-        <li><strong>Verification and release.</strong> Our own check confirms that the page is live, links to your page, is not marked nofollow, sponsored or UGC, can be indexed by search engines, and uses your anchor text when you set one. Only then is the site owner paid and our fee earned.</li>
+        <li><strong>Verification and release.</strong> Our own check confirms that the page is live, links to your page, can be indexed by search engines, and uses your anchor text when you set one. For paid placements, rel=&quot;sponsored&quot; is accepted in line with search-engine disclosure guidelines; for editorial and link-exchange placements, the link must not be marked nofollow, sponsored, or UGC. Only then is the order verified and released after the cooling window.</li>
       </ol>
       <p>
-        If the link is not found live when we check, the held amount returns to your wallet. We decide whether a link meets the criteria above, acting reasonably and using the result of
+        If the link is not found live when we check, the order is refunded automatically back to your original payment method (or wallet balance when paid from a wallet). We decide whether a link meets the criteria above, acting reasonably and using the result of
         our check. Link-exchange and free editorial orders involve no payment and no fee.
       </p>
 
-      <h2>5. Fees, wallet and payments</h2>
+      <h2>5. Fees, checkout and payments</h2>
       <ul>
-        <li>You add funds to your wallet in INR or USD through our payment provider. We do not store card or bank details. Wallet funds are not interest-bearing and are not a bank deposit.</li>
-        <li>Our fee is 20% of the site owner&apos;s price, with a minimum of [minimum fee and currency]. It is shown with every quote before you approve it. We may change the fee for future orders on notice.</li>
-        <li>Prices are [exclusive / inclusive] of taxes. Where tax such as GST applies, it is added or shown at checkout. [Tax registration details]</li>
-        <li>Unused wallet balance can be refunded on request, less any amount already held or released. Refunds are explained on the <Link href="/refunds">Refunds &amp; escrow</Link> page.</li>
+        <li>Paid placements are billed per order upon quote approval (for example via PayPal in USD) so you do not need to keep a prepaid balance with us. Where wallet top-ups are enabled, funds are non-interest-bearing and not a bank deposit. We do not store card or bank details.</li>
+        <li>Our fee is 20% of the site owner&apos;s price, with a minimum of ₹200 (INR) or $5 (USD), capped at ₹5,000 (INR) or $100 (USD) per order. It is shown with every quote before you approve it. We may change the fee for future orders on notice.</li>
+        <li>Prices are exclusive of applicable taxes. Where GST or other statutory taxes apply, they are calculated and shown on checkout or invoices.</li>
+        <li>If a quoted order is cancelled before publication or fails automated verification, any per-order checkout payment is refunded automatically to the original payment method. Unused wallet balances (where applicable) can also be refunded on request. Refunds are explained on the <Link href="/refunds">Refunds &amp; escrow</Link> page.</li>
       </ul>
 
       <h2>6. Terms for site owners</h2>
       <p>If you own a site we contact, or reply to one of our requests, you also agree that:</p>
       <ul>
         <li>You own or control the site and may agree to the placement. Your quote is a genuine offer that you will honour if the customer approves it.</li>
-        <li>You will publish the link as agreed, keep it live for [minimum period], and not mark it nofollow, sponsored or UGC unless the order said so.</li>
+        <li>You will publish the link as agreed, keep it live for at least 90 days, disclosing paid placements with rel=&quot;sponsored&quot; where required, and not mark editorial or exchange links as nofollow, sponsored or UGC unless the order said so.</li>
         <li>You will disclose paid or sponsored content as the law and search-engine rules require.</li>
-        <li>You give us your bank or PayPal details so we can pay you, and you confirm they are yours and correct. We pay released amounts to those details by manual transfer within [payout period]. Bank charges and your own taxes are your responsibility.</li>
-        <li>If a link is removed or altered within [guarantee period], we may reverse the payment or set it against your future balance.</li>
+        <li>You give us your bank or PayPal details so we can pay you, and you confirm they are yours and correct. We pay released amounts to those details by manual transfer within 7 working days after the 7-day post-verification cooling window. Bank charges and your own taxes are your responsibility.</li>
+        <li>If a link is removed or altered within 90 days, we may reverse the payment or set it against your future balance.</li>
         <li>You can opt out of all our emails at any time with the link in each email, and we will then stop contacting you.</li>
       </ul>
 
@@ -113,19 +113,19 @@ export default function Terms() {
 
       <h2>14. Changes</h2>
       <p>
-        We may update these terms. For material changes we will notify you by email or in the product at least [14] days before they apply to new orders. Orders already placed stay under the
+        We may update these terms. For material changes we will notify you by email or in the product at least 14 days before they apply to new orders. Orders already placed stay under the
         terms in force when you placed them. Continued use after a change means you accept it.
       </p>
 
       <h2>15. Governing law and disputes</h2>
       <p>
-        These terms are governed by the laws of [country]. The courts at [city] have exclusive jurisdiction, [or: disputes are settled by arbitration seated at [city] under [rules]]. Please
+        These terms are governed by the laws of India. The courts at Jaipur, Rajasthan, India have exclusive jurisdiction. Please
         contact us first so we can try to resolve a dispute informally.
       </p>
 
       <h2>16. Contact</h2>
       <p>
-        Support and notices: {SUPPORT_EMAIL}. Grievance Officer: [name], [email], [address]. We acknowledge complaints within [48 hours] and aim to resolve them within [30 days].
+        Support and notices: {SUPPORT_EMAIL}. Grievance Officer: Legal &amp; Compliance Desk, Appic Softwares, Jaipur, Rajasthan, India ({SUPPORT_EMAIL}). We acknowledge complaints within 48 hours and aim to resolve them within 30 days.
       </p>
     </LegalPage>
   );

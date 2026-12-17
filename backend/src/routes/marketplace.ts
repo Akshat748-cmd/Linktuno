@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AccountStore } from '../account-store';
 import type { Auth } from '../auth/create-auth';
-import type { Config } from '../config';
+import { resolveMinTopUp, resolvePaymentCurrency, type Config } from '../config';
 import { COST, type SpendTracker } from '../infra/spend';
 import { OrderError, OrderService, type LinkChecker, type Order } from '../orders/order-service';
 import { PgLedgerRepo } from '../stores/pg-ledger-repo';
@@ -26,6 +26,12 @@ export interface MarketplaceRouteDeps {
   spend?: SpendTracker;
   /** Called when a customer places an order, so the outreach email can be queued (Step 3). */
   onOrderPlaced?: (order: Order) => void | Promise<void>;
+  /** Called after an order transitions into a refunded/cancelled/declined/failed_verification state so per-order gateway payments can refund back to source. */
+  onOrderRefunded?: (order: Order) => void | Promise<void>;
+  /** Called when an order is quoted (by operator), so the buyer receives a quote-ready email notification. */
+  onOrderQuoted?: (order: Order) => void | Promise<void>;
+  /** Called when a buyer approves & locks escrow (`held`), so the publisher receives the 2nd escrow-funded email. */
+  onOrderApproved?: (order: Order) => void | Promise<void>;
 }
 
 const err = (code: string, message: string): ApiErrorBody => ({ error: { code, message } });
@@ -41,6 +47,8 @@ const PlaceOrders = z.object({
   targetUrl: z.string().url().max(2000),
   /** targetId -> most the customer will pay, minor units. */
   budgets: z.record(z.string().uuid(), Money).default({}),
+  /** Optional dev/staging override email per targetId for testing 3-role flows (gated by ALLOW_CUSTOM_OUTREACH_EMAIL). */
+  customEmails: z.record(z.string().uuid(), z.string().trim().email().max(254)).default({}),
   /** Pages of the customer's own verified domains offered in an exchange. */
   exchangeUrls: z.array(z.string().url().max(2000)).max(3).default([]),
   /** Proposed editorial article headlines when `kind = 'free'`. */
@@ -103,11 +111,23 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
   const idOf = (req: FastifyRequest) => z.string().uuid().safeParse((req.params as { id?: string }).id);
 
   // ───────── wallet ─────────
+  const currency: LedgerCurrency = resolvePaymentCurrency(config);
   app.get('/api/wallet', async (req, reply) => {
     const u = await needUser(req, reply);
     if (!u) return;
     reply.header('cache-control', 'no-store');
-    return { currency: 'INR' as LedgerCurrency, available: await ledger.balance(userAvailable(u.id)), held: await ledger.balance(userHeld(u.id)), demoTopUp: config.WALLET_DEMO_TOPUP === 'true', checkout: config.PAYMENT_PROVIDER !== 'none', minTopUp: config.MIN_TOPUP_MINOR, maxTopUp: config.MAX_TOPUP_MINOR };
+    const perOrderCheckout = config.PAYMENT_PROVIDER === 'paypal';
+    return {
+      currency,
+      available: await ledger.balance(userAvailable(u.id)),
+      held: await ledger.balance(userHeld(u.id)),
+      demoTopUp: config.WALLET_DEMO_TOPUP === 'true',
+      checkout: config.PAYMENT_PROVIDER !== 'none' && !perOrderCheckout,
+      perOrderCheckout,
+      allowCustomOutreachEmail: config.ALLOW_CUSTOM_OUTREACH_EMAIL === 'true',
+      minTopUp: resolveMinTopUp(config),
+      maxTopUp: config.MAX_TOPUP_MINOR,
+    };
   });
 
   app.post('/api/wallet/top-up', async (req, reply) => {
@@ -116,7 +136,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (config.WALLET_DEMO_TOPUP !== 'true') return reply.code(403).send(err('TOPUP_DISABLED', 'Adding funds is not available yet.'));
     const body = z.object({ amount: Money.min(100) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send(err('BAD_INPUT', 'amount must be a whole number of minor units.'));
-    await ledger.append(topUp({ userId: u.id, amount: body.data.amount, currency: 'INR', reference: `demo:${u.id}:${Date.now()}:${Math.random().toString(36).slice(2)}` }));
+    await ledger.append(topUp({ userId: u.id, amount: body.data.amount, currency, reference: `demo:${u.id}:${Date.now()}:${Math.random().toString(36).slice(2)}` }));
     return { available: await ledger.balance(userAvailable(u.id)) };
   });
 
@@ -187,6 +207,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         userId: u.id,
         domain: target.domain,
         kind: body.data.kind,
+        currency,
         analysisId: analysis.id,
         targetUrl: body.data.targetUrl,
         exchangeUrls: body.data.kind === 'exchange' ? body.data.exchangeUrls : [],
@@ -194,6 +215,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         sampleUrls: body.data.kind === 'free' ? body.data.sampleUrls : [],
         anchorText: body.data.anchorText ?? null,
         articleBrief: body.data.articleBrief ?? null,
+        contactEmailOverride: config.ALLOW_CUSTOM_OUTREACH_EMAIL === 'true' ? (body.data.customEmails[target.id]?.trim() || null) : null,
         ...(body.data.kind === 'paid' && body.data.budgets[target.id] !== undefined ? { budget: body.data.budgets[target.id] as number } : {}),
       });
       placed.push(o);
@@ -229,7 +251,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (!u.emailVerified) return reply.code(403).send(err('EMAIL_NOT_VERIFIED', 'Verify your email before approving a quote.'));
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     try {
-      return { order: toOrderView(await orders.approve(id.data, u.id)) };
+      const o = await orders.approve(id.data, u.id);
+      await deps.onOrderApproved?.(o);
+      return { order: toOrderView(o) };
     } catch (e) {
       return handle(reply, e);
     }
@@ -255,7 +279,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (!u) return;
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     try {
-      return { order: toOrderView(await orders.close(id.data, 'cancelled', 'customer', u.id)) };
+      const o = await orders.close(id.data, 'cancelled', 'customer', u.id);
+      await deps.onOrderRefunded?.(o);
+      return { order: toOrderView(o) };
     } catch (e) {
       return handle(reply, e);
     }
@@ -281,10 +307,12 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
   });
   app.post('/api/operator/orders/:id/contacted', (req, reply) => op(req, reply, (id) => orders.contacted(id)));
   app.post('/api/operator/orders/:id/quote', (req, reply) =>
-    op(req, reply, (id, b) => {
+    op(req, reply, async (id, b) => {
       const p = z.object({ price: Money }).safeParse(b);
       if (!p.success) throw new OrderError('BAD_INPUT', 'price must be a whole number of minor units (0 for a link exchange).');
-      return orders.recordQuote(id, p.data.price, 'operator');
+      const o = await orders.recordQuote(id, p.data.price, 'operator');
+      await deps.onOrderQuoted?.(o);
+      return o;
     }),
   );
   app.post('/api/operator/orders/:id/published', (req, reply) =>
@@ -294,9 +322,25 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
       return orders.markPublished(id, p.data.liveUrl, 'operator');
     }),
   );
-  app.post('/api/operator/orders/:id/verify', (req, reply) => op(req, reply, (id) => orders.verifyAndRelease(id, linkChecker)));
-  app.post('/api/operator/orders/:id/decline', (req, reply) => op(req, reply, (id) => orders.close(id, 'declined', 'operator')));
+  app.post('/api/operator/orders/:id/verify', (req, reply) =>
+    op(req, reply, async (id) => {
+      const o = await orders.verifyAndRelease(id, linkChecker);
+      if (o.status === 'failed_verification') await deps.onOrderRefunded?.(o);
+      return o;
+    }),
+  );
+  app.post('/api/operator/orders/:id/decline', (req, reply) =>
+    op(req, reply, async (id) => {
+      const o = await orders.close(id, 'declined', 'operator');
+      await deps.onOrderRefunded?.(o);
+      return o;
+    }),
+  );
   app.post('/api/operator/orders/:id/refund', (req, reply) =>
-    op(req, reply, (id, b) => orders.refundAfterRelease(id, z.object({ note: z.string().max(300) }).safeParse(b).data?.note ?? 'operator refund')),
+    op(req, reply, async (id, b) => {
+      const o = await orders.refundAfterRelease(id, z.object({ note: z.string().max(300) }).safeParse(b).data?.note ?? 'operator refund');
+      await deps.onOrderRefunded?.(o);
+      return o;
+    }),
   );
 }

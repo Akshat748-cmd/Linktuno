@@ -24,11 +24,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (!user) {
     return (
-      <>
+      <div className="guest-shell">
         <Nav />
         <main className="page">{children}</main>
         <Footer />
-      </>
+      </div>
     );
   }
 

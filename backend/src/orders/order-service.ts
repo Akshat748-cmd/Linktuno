@@ -28,6 +28,7 @@ export interface Order {
   acceptedTopic: string | null;
   anchorText: string | null;
   articleBrief: string | null;
+  contactEmailOverride: string | null;
 }
 
 export class OrderError extends Error {
@@ -44,6 +45,7 @@ interface Row {
   publisher_price: string | null; fee: string | null; total: string | null; live_url: string | null; target_url: string | null; budget: string | null; exchange_urls: unknown;
   pitch_topics?: unknown; sample_urls?: unknown; accepted_topic?: string | null;
   anchor_text?: string | null; article_brief?: string | null;
+  contact_email_override?: string | null;
 }
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((u): u is string => typeof u === 'string') : []);
 const toOrder = (r: Row): Order => ({
@@ -59,6 +61,7 @@ const toOrder = (r: Row): Order => ({
   acceptedTopic: r.accepted_topic ?? null,
   anchorText: r.anchor_text ?? null,
   articleBrief: r.article_brief ?? null,
+  contactEmailOverride: r.contact_email_override ?? null,
 });
 
 export interface LinkCheckOptions {
@@ -96,11 +99,12 @@ export class OrderService {
     sampleUrls?: string[];
     anchorText?: string | null;
     articleBrief?: string | null;
+    contactEmailOverride?: string | null;
   }): Promise<Order> {
     const domain = a.domain.trim().toLowerCase();
     if (!domain) throw new OrderError('BAD_INPUT', 'domain is required');
     const r = await this.pool.query<Row>(
-      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls, pitch_topics, sample_urls, anchor_text, article_brief) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12) returning *',
+      'insert into orders (user_id, domain, kind, currency, analysis_id, target_url, budget, exchange_urls, pitch_topics, sample_urls, anchor_text, article_brief, contact_email_override) values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13) returning *',
       [
         a.userId,
         domain,
@@ -114,6 +118,7 @@ export class OrderService {
         JSON.stringify(a.sampleUrls ?? []),
         a.anchorText?.trim() || null,
         a.articleBrief?.trim() || null,
+        a.contactEmailOverride?.trim().toLowerCase() || null,
       ],
     );
     const order = toOrder(r.rows[0] as Row);

@@ -9,7 +9,7 @@ import { useAuth } from '../../../../components/AuthModal';
 import { Alert } from '../../../../components/Icons';
 import { SendReadiness } from '../../../../components/SendReadiness';
 import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
-import { ApiError, getAnalysis, getProfile, getTargets, listDomains, placeOrders, type OrderKind } from '../../../../lib/api';
+import { ApiError, getAnalysis, getProfile, getTargets, getWallet, listDomains, placeOrders, type OrderKind } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -27,6 +27,8 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [allowCustomEmail, setAllowCustomEmail] = useState(false);
+  const [customEmails, setCustomEmails] = useState<Record<string, string>>({});
 
   useEffect(() => setDraft(loadDraft(id)), [id]);
 
@@ -53,6 +55,7 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
         setProfile(pr);
         setDomains(ds.domains);
         setTargetUrl((cur) => cur || `https://${a.analysedDomain}`);
+        getWallet().then((w) => !cancelled && setAllowCustomEmail(Boolean(w.allowCustomOutreachEmail))).catch(() => undefined);
       } catch (e) {
         if (!cancelled) setError(e instanceof ApiError ? e.message : 'Could not load your selection.');
       }
@@ -114,7 +117,17 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
       : kind === 'free'
         ? pitchTopics.length > 0 && sampleUrls.every(onVerified)
         : true;
-  const canSubmit = ready && targetOk && (selected?.length ?? 0) > 0 && !submitting && modeValid;
+  const customEmailMap = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (!allowCustomEmail) return out;
+    for (const [tid, raw] of Object.entries(customEmails)) {
+      const trimmed = raw.trim();
+      if (trimmed) out[tid] = trimmed;
+    }
+    return out;
+  }, [allowCustomEmail, customEmails]);
+  const customEmailsValid = Object.values(customEmailMap).every((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+  const canSubmit = ready && targetOk && (selected?.length ?? 0) > 0 && !submitting && modeValid && customEmailsValid;
 
   async function submit() {
     if (!draft || !selected || !canSubmit) return;
@@ -134,6 +147,7 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
         kind,
         targetUrl: /^https?:\/\//i.test(targetUrl) ? targetUrl.trim() : `https://${targetUrl.trim()}`,
         budgets,
+        ...(Object.keys(customEmailMap).length > 0 ? { customEmails: customEmailMap } : {}),
         exchangeUrls: kind === 'exchange' ? exchangeUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)) : [],
         pitchTopics: kind === 'free' ? pitchTopics : [],
         sampleUrls: kind === 'free' ? sampleUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)) : [],
@@ -253,6 +267,18 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
                       {rank !== null && <span className="chip">Rank {Math.round(rank)}</span>}
                       {above !== null && <span className="chip accent">{above} keywords above you</span>}
                     </div>
+                    {allowCustomEmail && (
+                      <label className="field" style={{ display: 'block', marginTop: 10 }}>
+                        <span style={{ fontSize: 12 }}>Send outreach to custom email (optional — for testing)</span>
+                        <input
+                          type="email"
+                          style={{ width: '100%' }}
+                          placeholder="Leave blank for found contact, or enter test email"
+                          value={customEmails[t.id] ?? ''}
+                          onChange={(e) => setCustomEmails((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                        />
+                      </label>
+                    )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
                     {kind === 'paid' && (

@@ -15,7 +15,7 @@ import { useAnalysis } from '../../../lib/useAnalysis';
 export default function AnalysePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, turnstileSiteKey } = useAuth();
   const { view, phase, refresh } = useAnalysis(id);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -60,6 +60,10 @@ export default function AnalysePage({ params }: { params: Promise<{ id: string }
   // Retry rule: re-poll the same analysis, unless it failed or the user asked for a fresh live re-check.
   async function startNew(fresh = false) {
     if (!view) return;
+    if (!user && turnstileSiteKey) {
+      router.push(`/?url=${encodeURIComponent(view.inputUrl)}`);
+      return;
+    }
     setRetrying(true);
     setRetryError(null);
     try {

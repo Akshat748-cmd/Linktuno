@@ -146,7 +146,13 @@ export default function OperatorPage() {
                 {(o.status === 'matched') && <div className="inline-form"><button className="btn" onClick={() => void run(o.id, 'contacted')}>Mark contacted</button></div>}
                 {(o.status === 'contacted') && (
                   <div className="inline-form">
-                    <input aria-label="Publisher price in rupees (0 for a link exchange)" inputMode="numeric" placeholder="Price in ₹ (0 = exchange)" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))} />
+                    <input
+                      aria-label={`Publisher price in ${o.currency} (0 for a link exchange)`}
+                      inputMode="numeric"
+                      placeholder={`Price in ${o.currency === 'USD' ? '$' : '₹'} (0 = exchange)`}
+                      value={value}
+                      onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))}
+                    />
                     <button className="btn btn-primary" disabled={value === ''} onClick={() => void run(o.id, 'quote', { price: Number(value) * 100 })}>Send quote to customer</button>
                     <button className="btn btn-ghost" onClick={() => void run(o.id, 'decline')}>Publisher declined</button>
                   </div>

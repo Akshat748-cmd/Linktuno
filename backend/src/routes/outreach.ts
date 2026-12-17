@@ -35,6 +35,7 @@ const PublisherReplyBody = z.discriminatedUnion('action', [
     turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
     notes: z.string().max(240).optional(),
   }),
+  z.object({ action: z.literal('mark_published'), liveUrl: z.string().url().max(2000) }),
   z.object({ action: z.literal('decline'), notes: z.string().max(240).optional() }),
   z.object({ action: z.literal('unsubscribe') }),
 ]);

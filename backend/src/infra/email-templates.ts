@@ -1,3 +1,5 @@
+import { formatPrice, type LedgerCurrency } from '@linktuno/core';
+
 export interface RenderedEmail {
   subject: string;
   text: string;
@@ -451,6 +453,156 @@ export function renderQuotaStatusEmail(input: {
       ctaUrl: input.dashboardUrl,
       ctaHint: 'Update thresholds or limits anytime in .env / Render.',
       footerHtml: `<p style="margin:0;">Quota test verification · <strong>${escapeHtml(platformName)}</strong></p>`,
+    }),
+  };
+}
+
+/** Transactional buyer notification sent automatically when a publisher or operator quotes an order. */
+export function renderQuoteReadyEmail(input: {
+  appName: string;
+  publisherDomain: string;
+  kind: 'paid' | 'exchange' | 'free';
+  currency: LedgerCurrency;
+  publisherPriceMinor: number | null;
+  feeMinor: number | null;
+  totalMinor: number | null;
+  orderUrl: string;
+  note?: string | null | undefined;
+  supportEmail?: string | undefined;
+}): RenderedEmail {
+  const isPaid = input.kind === 'paid';
+  const totalFormatted = isPaid && input.totalMinor !== null ? formatPrice(input.totalMinor, input.currency) : null;
+  const priceFormatted = isPaid && input.publisherPriceMinor !== null ? formatPrice(input.publisherPriceMinor, input.currency) : null;
+  const feeFormatted = isPaid && input.feeMinor !== null ? formatPrice(input.feeMinor, input.currency) : null;
+
+  const subject = isPaid && totalFormatted
+    ? `Quote ready from ${input.publisherDomain} (${totalFormatted})`
+    : `${input.publisherDomain} accepted your ${input.kind === 'exchange' ? 'link exchange' : 'editorial pitch'}`;
+
+  const textLines = [
+    `${input.publisherDomain} responded to your ${input.appName} request.`,
+    '',
+    ...(isPaid && priceFormatted && feeFormatted && totalFormatted
+      ? [
+          `Publisher price: ${priceFormatted}`,
+          `${input.appName} fee: ${feeFormatted}`,
+          `Total due: ${totalFormatted}`,
+        ]
+      : [`Placement fee: $0 (${input.kind === 'exchange' ? 'Link exchange' : 'Free editorial'})`]),
+    ...(input.note ? ['', `Note: ${input.note}`] : []),
+    '',
+    isPaid ? `Review & pay with escrow protection: ${input.orderUrl}` : `Review & confirm collaboration: ${input.orderUrl}`,
+  ];
+
+  const rows: string[] = [];
+  if (isPaid && priceFormatted && feeFormatted && totalFormatted) {
+    rows.push(
+      `<p style="margin:0 0 6px;font-size:14px;color:#334155;"><strong>Publisher price:</strong> ${escapeHtml(priceFormatted)}</p>`,
+      `<p style="margin:0 0 6px;font-size:14px;color:#334155;"><strong>${escapeHtml(input.appName)} fee:</strong> ${escapeHtml(feeFormatted)}</p>`,
+      `<p style="margin:0;font-size:15px;color:#0f172a;"><strong>You pay:</strong> ${escapeHtml(totalFormatted)}</p>`,
+    );
+  } else {
+    rows.push(
+      `<p style="margin:0;font-size:14px;color:#0f172a;"><strong>Type:</strong> ${input.kind === 'exchange' ? 'Peer link exchange (no fee)' : 'Free editorial guest article (no fee)'}</p>`,
+    );
+  }
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;"><strong>${escapeHtml(input.publisherDomain)}</strong> reviewed your request and is ready to move forward.</p>`,
+    `<div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;margin-bottom:14px;">${rows.join('')}</div>`,
+    ...(input.note ? [`<p style="margin:0 0 12px;font-size:14px;line-height:21px;color:#475569;"><strong>Note from publisher:</strong> ${escapeHtml(input.note)}</p>`] : []),
+    `<p style="margin:0;font-size:13px;line-height:20px;color:#64748b;">${isPaid ? 'Nothing is released to the publisher until our automated check confirms your live link.' : 'Confirm the collaboration to lock in publication.'}</p>`,
+  ].join('');
+
+  const supportHtml = input.supportEmail
+    ? `Questions? Reply or write to <a href="mailto:${escapeHtml(input.supportEmail)}" style="color:#475569;text-decoration:underline;">${escapeHtml(input.supportEmail)}</a>.`
+    : '';
+
+  return {
+    subject,
+    text: textLines.join('\n'),
+    html: renderShell({
+      brandName: input.appName,
+      badge: 'Quote Ready',
+      preheader: subject,
+      title: `${input.publisherDomain} is ready`,
+      bodyHtml,
+      ctaLabel: isPaid && totalFormatted ? `Review & Pay ${totalFormatted}` : 'Confirm collaboration',
+      ctaUrl: input.orderUrl,
+      ctaHint: 'Protected by Linktuno escrow & live link verification.',
+      footerHtml: supportHtml ? `<p style="margin:0;">${supportHtml}</p>` : `<p style="margin:0;">${escapeHtml(input.appName)}</p>`,
+    }),
+  };
+}
+
+/** 2nd automatic publisher email sent as soon as the buyer funds escrow (`held`). */
+export function renderOrderApprovedEmail(input: {
+  appName: string;
+  platformAddress: string;
+  buyerDomain: string;
+  targetDomain: string;
+  kind: 'paid' | 'exchange' | 'free';
+  currency: LedgerCurrency;
+  publisherPriceMinor: number | null;
+  targetUrl: string;
+  anchorText?: string | null | undefined;
+  articleBrief?: string | null | undefined;
+  replyUrl: string;
+  unsubUrl: string;
+  supportEmail?: string | undefined;
+}): RenderedEmail {
+  const isPaid = input.kind === 'paid';
+  const payout = isPaid && input.publisherPriceMinor !== null ? formatPrice(input.publisherPriceMinor, input.currency) : null;
+  const subject = payout
+    ? `Escrow funded (${payout}) — ready to publish for ${input.buyerDomain}`
+    : `Approved! Ready to publish collaboration for ${input.buyerDomain}`;
+
+  const textLines = [
+    `Good news — ${input.buyerDomain} approved your quote${payout ? ` and locked ${payout} in escrow` : ''}.`,
+    '',
+    `Target site: ${input.targetDomain}`,
+    `Link to include: ${input.targetUrl}`,
+    ...(input.anchorText ? [`Requested anchor text: ${input.anchorText}`] : []),
+    ...(input.articleBrief ? ['', `Brief / draft:\n${input.articleBrief}`] : []),
+    '',
+    `Once published, submit your live article URL in 1 click (no login needed): ${input.replyUrl}`,
+    '',
+    payout ? `Payout of ${payout} unlocks as soon as our automated check verifies your live page.` : '',
+    `-- ${input.appName} (${input.platformAddress}) · Opt out: ${input.unsubUrl}`,
+  ].filter(Boolean);
+
+  const details: string[] = [
+    `<p style="margin:0 0 6px;font-size:14px;color:#334155;"><strong>Link to place:</strong> <a href="${safeHttpUrl(input.targetUrl)}" style="color:#2563eb;word-break:break-all;">${escapeHtml(input.targetUrl)}</a></p>`,
+    ...(input.anchorText ? [`<p style="margin:0 0 6px;font-size:14px;color:#334155;"><strong>Anchor text:</strong> &ldquo;${escapeHtml(input.anchorText)}&rdquo;</p>`] : []),
+    ...(payout ? [`<p style="margin:0;font-size:14px;color:#0f172a;"><strong>Your locked payout:</strong> ${escapeHtml(payout)}</p>`] : []),
+  ];
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;"><strong>${escapeHtml(input.buyerDomain)}</strong> has approved the placement${payout ? ` and locked <strong>${escapeHtml(payout)}</strong> in ${escapeHtml(input.appName)} escrow` : ''}.</p>`,
+    `<div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;margin-bottom:14px;">${details.join('')}</div>`,
+    ...(input.articleBrief
+      ? [`<p style="margin:0 0 14px;font-size:14px;line-height:22px;color:#475569;white-space:pre-wrap;"><strong>Brief / draft:</strong><br>${escapeHtml(input.articleBrief)}</p>`]
+      : []),
+    `<p style="margin:0;font-size:13px;line-height:20px;color:#64748b;">When your article is live, click the button below to paste your published URL (no account needed).</p>`,
+  ].join('');
+
+  const supportHtml = input.supportEmail
+    ? ` · <a href="mailto:${escapeHtml(input.supportEmail)}" style="color:#475569;text-decoration:underline;">${escapeHtml(input.supportEmail)}</a>`
+    : '';
+
+  return {
+    subject,
+    text: textLines.join('\n'),
+    html: renderShell({
+      brandName: input.appName,
+      badge: 'Escrow Funded · Ready to Publish',
+      preheader: subject,
+      title: `Approved for ${input.targetDomain}`,
+      bodyHtml,
+      ctaLabel: 'Publish & Submit Live URL',
+      ctaUrl: input.replyUrl,
+      ctaHint: 'No login required — paste your live article URL and payout details.',
+      footerHtml: `<p style="margin:0;">Sent on behalf of ${escapeHtml(input.buyerDomain)} via ${escapeHtml(input.appName)} · ${escapeHtml(input.platformAddress)}${supportHtml} · <a href="${safeHttpUrl(input.unsubUrl)}" style="color:#475569;text-decoration:underline;">Opt out</a></p>`,
     }),
   };
 }
