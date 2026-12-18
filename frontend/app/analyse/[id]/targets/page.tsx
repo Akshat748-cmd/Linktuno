@@ -1,7 +1,7 @@
 'use client';
 
 import { parsePriceToMinor, type Currency } from '@linktuno/core';
-import type { AnalysisView, DomainView, TargetsPage, TargetView } from '@linktuno/shared-types';
+import type { AnalysisView, TargetsPage, TargetView } from '@linktuno/shared-types';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useMemo, useState } from 'react';
@@ -10,7 +10,7 @@ import { ConfirmDialog } from '../../../../components/ConfirmDialog';
 import { Alert } from '../../../../components/Icons';
 import { UpgradeCard } from '../../../../components/UpgradeCard';
 import { CheckedKeywordsBar, formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
-import { ApiError, getAnalysis, getTargets, getTopicIdeas, getWallet, listDomains } from '../../../../lib/api';
+import { ApiError, getAnalysis, getTargets, getTopicIdeas, getWallet } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const MAX_EXCHANGE_URLS = 3;
@@ -24,19 +24,20 @@ function priceError(text: string): string | null {
   return r.reason === 'OUT_OF_RANGE' ? 'Between 0 and 1,000,000.' : 'Use a number with up to 2 decimals.';
 }
 
-/** An exchange or writing-sample link must be http(s) and live on one of the user's verified domains. */
-function verifiedUrlError(value: string, verified: string[]): string | null {
+/** An exchange or writing-sample link must be a valid http(s) URL. */
+function httpUrlError(value: string): string | null {
   const v = value.trim();
   if (!v) return null;
   let u: URL;
   try {
-    u = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`);
+    u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`);
   } catch {
     return 'Enter a valid URL.';
   }
-  const host = u.hostname.toLowerCase().replace(/^www\./, '');
-  if (verified.length === 0) return null;
-  if (!verified.some((d) => host === d || host.endsWith(`.${d}`))) return 'Must be on one of your verified domains.';
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'Enter a valid http(s) URL.';
+  if (u.username || u.password) return 'Enter a valid URL.';
+  const host = u.hostname.toLowerCase();
+  if (!host.includes('.') || host.startsWith('.') || host.endsWith('.')) return 'Enter a valid URL.';
   return null;
 }
 
@@ -59,7 +60,6 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [walletCurrency, setWalletCurrency] = useState<Currency | null>(null);
-  const [domains, setDomains] = useState<DomainView[]>([]);
   const [triedNext, setTriedNext] = useState(false);
   const [poll, setPoll] = useState(0);
   const [askExchange, setAskExchange] = useState(false);
@@ -73,7 +73,6 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   useEffect(() => {
     if (!user) return;
     getAnalysis(id).then(setAnalysis).catch(() => undefined);
-    listDomains().then((r) => setDomains(r.domains)).catch(() => undefined);
     getWallet().then((w) => setWalletCurrency(w.currency)).catch(() => undefined);
   }, [id, user]);
 
@@ -147,19 +146,18 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
     setLoadingTopics(false);
   }
 
-  const verifiedDomains = useMemo(() => domains.filter((d) => d.verified).map((d) => d.domain), [domains]);
   const count = draft ? Object.keys(draft.selected).length : 0;
   const priceErrors = isPaid && draft ? Object.values(draft.selected).filter((p) => priceError(p)).length : 0;
   const noBudgetCount = isPaid && draft ? Object.values(draft.selected).filter((p) => p.trim() === '').length : 0;
   const exchangeUrls = draft?.exchangeUrls ?? [];
-  const exchangeErrors = isExchange ? exchangeUrls.filter((u) => verifiedUrlError(u, verifiedDomains)).length : 0;
+  const exchangeErrors = isExchange ? exchangeUrls.filter((u) => httpUrlError(u)).length : 0;
   const exchangeEmpty = isExchange && exchangeUrls.every((u) => !u.trim());
 
   const pitchTopics = draft?.pitchTopics ?? [];
   const validTopics = pitchTopics.map((t) => t.trim()).filter((t) => t.length >= 6);
   const freeTopicsEmpty = isFree && validTopics.length === 0;
   const sampleUrls = draft?.sampleUrls ?? [];
-  const sampleErrors = isFree ? sampleUrls.filter((u) => verifiedUrlError(u, verifiedDomains)).length : 0;
+  const sampleErrors = isFree ? sampleUrls.filter((u) => httpUrlError(u)).length : 0;
 
   const blocked = count === 0 || priceErrors > 0 || exchangeErrors > 0 || exchangeEmpty || freeTopicsEmpty || sampleErrors > 0;
 
@@ -318,13 +316,10 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
         {isExchange && (
           <div className="ex-fields">
             <p className="sub" style={{ margin: '8px 0 12px' }}>
-              Offer up to {MAX_EXCHANGE_URLS} pages from your verified domain in return. Direct competitors and sites far above your Rank are excluded automatically.
+              Offer up to {MAX_EXCHANGE_URLS} pages from your site in return. Direct competitors and sites far above your Rank are excluded automatically.
             </p>
-            {verifiedDomains.length === 0 && (
-              <div className="hint error">You have no verified domain yet. You&apos;ll verify one on the next screen, before anything is sent.</div>
-            )}
             {exchangeUrls.map((u, i) => {
-              const e = verifiedUrlError(u, verifiedDomains);
+              const e = httpUrlError(u);
               return (
                 <label className="field" key={i}>
                   <span className="sr-only">Exchange link {i + 1}</span>
@@ -363,7 +358,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           <div className="ex-fields">
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', margin: '8px 0 12px' }}>
               <p className="sub" style={{ margin: 0 }}>
-                Propose 1–3 practical article headlines tailored to these publications, plus an optional writing sample on your verified domain.
+                Propose 1–3 practical article headlines tailored to these publications, plus an optional writing sample URL.
               </p>
               <button type="button" className="btn btn-ghost" disabled={loadingTopics} onClick={() => void fillSuggestedTopics()}>
                 {loadingTopics ? 'Generating…' : 'Suggest topic ideas'}
@@ -385,9 +380,9 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
                 + Add another topic
               </button>
             )}
-            <p className="sub" style={{ margin: '14px 0 8px' }}>Optional writing sample on your verified domain:</p>
+            <p className="sub" style={{ margin: '14px 0 8px' }}>Optional writing sample URL:</p>
             {sampleUrls.map((u, i) => {
-              const e = verifiedUrlError(u, verifiedDomains);
+              const e = httpUrlError(u);
               return (
                 <label className="field" key={`sample-${i}`}>
                   <span className="sr-only">Writing sample URL {i + 1}</span>
@@ -420,7 +415,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           }}
         >
           <p>A link exchange means you also link to the site owner from one of your own pages, in return for their link to you. No money moves for exchange orders.</p>
-          <p>You choose which of your verified pages to offer (up to {MAX_EXCHANGE_URLS}). Direct competitors and sites far above your Rank are filtered so your proposal stays credible.</p>
+          <p>You choose which of your pages to offer (up to {MAX_EXCHANGE_URLS}). Direct competitors and sites far above your Rank are filtered so your proposal stays credible.</p>
         </ConfirmDialog>
       )}
 
@@ -435,7 +430,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
           )}
           {triedNext && (exchangeErrors > 0 || exchangeEmpty) && <div className="hint error">Check your link exchange URLs.</div>}
           {triedNext && freeTopicsEmpty && <div className="hint error">Add at least one editorial topic headline (6+ characters).</div>}
-          {triedNext && sampleErrors > 0 && <div className="hint error">Writing sample URLs must be on your verified domain.</div>}
+          {triedNext && sampleErrors > 0 && <div className="hint error">Writing sample URLs must be valid URLs.</div>}
         </div>
         <button className="btn btn-primary btn-lg" onClick={next} aria-disabled={blocked && triedNext}>Next</button>
       </div>

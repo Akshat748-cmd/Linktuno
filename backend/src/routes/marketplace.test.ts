@@ -115,12 +115,28 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 2_000_000, held: 0 });
   });
 
-  it('refuses pages that are not on the customer verified domains, and exchanges with no pages offered', async () => {
+  it('enforces email verification, profile completion, and valid http(s) URLs without requiring domain verification', async () => {
     const w = await world();
+    // Fresh user without email verification or sender details
+    const u2 = await w.h.signup('emp@example.com');
+    const a2 = await w.h.create(u2, 'client-site.com');
+    await w.h.waitFor(u2, a2.analysisId, (v) => v.status === 'done');
+    const t2 = (await w.h.store.get(a2.analysisId))?.targets.find((t) => t.contactEmail)?.id;
+    const u2Base = { analysisId: a2.analysisId, targetIds: [t2], targetUrl: 'https://client-site.com/p' };
+    expect((await u2.post('/api/orders', u2Base)).json()).toMatchObject({ error: { code: 'EMAIL_NOT_VERIFIED' } });
+    await w.h.verifyEmail(u2, 'emp@example.com');
+    expect((await u2.post('/api/orders', u2Base)).json()).toMatchObject({ error: { code: 'PROFILE_INCOMPLETE' } });
+    await u2.patch('/api/me', { senderName: 'Employee', senderAddress: '12 MG Road, Pune' });
+    // Succeeds without any DNS/meta-tag domain verification
+    expect((await u2.post('/api/orders', u2Base)).statusCode).toBe(201);
+
     const base = { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]] };
-    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'https://someone-else.com/p' })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'https://client-site.com/p' })).statusCode).toBe(201);
+    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'ftp://evil.com/p' })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'https://localhost/p' })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, targetUrl: 'https://user:pass@mysite.com/p' })).statusCode).toBe(400);
     expect((await w.r.user.post('/api/orders', { ...base, kind: 'exchange', targetUrl: 'https://mysite.com/p', exchangeUrls: [] })).statusCode).toBe(400);
-    expect((await w.r.user.post('/api/orders', { ...base, kind: 'exchange', targetUrl: 'https://mysite.com/p', exchangeUrls: ['https://evil.com/x'] })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'exchange', targetUrl: 'https://mysite.com/p', exchangeUrls: ['ftp://evil.com/x'] })).statusCode).toBe(400);
   });
 
   it('top-up is refused when the demo flag is off; bad amounts are rejected', async () => {
@@ -145,9 +161,9 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     const w = await world();
     const base = { analysisId: w.r.analysisId, targetIds: [w.r.contactIds[0]], targetUrl: 'https://mysite.com/landing' };
 
-    // Free editorial pitch requires at least one topic headline and verified sample URLs if provided
+    // Free editorial pitch requires at least one topic headline and valid http(s) sample URLs if provided
     expect((await w.r.user.post('/api/orders', { ...base, kind: 'free', pitchTopics: [] })).statusCode).toBe(400);
-    expect((await w.r.user.post('/api/orders', { ...base, kind: 'free', pitchTopics: ['Practical cloud IAM checklist'], sampleUrls: ['https://evil.com/post'] })).statusCode).toBe(400);
+    expect((await w.r.user.post('/api/orders', { ...base, kind: 'free', pitchTopics: ['Practical cloud IAM checklist'], sampleUrls: ['ftp://evil.com/post'] })).statusCode).toBe(400);
     const freeRes = await w.r.user.post('/api/orders', {
       ...base,
       kind: 'free',

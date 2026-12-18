@@ -68,7 +68,7 @@ test('managed marketplace: request quotes → quote → approve (hold) → publi
   await expect(page.getByLabel(/Open to link exchange/)).not.toBeChecked();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
 
-  // 3. Review: readiness checks (verified email, verified domain), industries shown, then request quotes
+  // 3. Review: readiness checks (verified email, sender details), industries shown, then request quotes
   await expect(page.getByRole('heading', { name: 'Review your requests' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Before you can send' })).toBeVisible();
   await verifyEmailViaMailpit(page, email);
@@ -76,8 +76,7 @@ test('managed marketplace: request quotes → quote → approve (hold) → publi
   await page.getByPlaceholder('Your name').fill('Asha Rao');
   await page.getByPlaceholder(/Postal address/).fill('12 MG Road, Bengaluru 560001');
   await page.getByRole('button', { name: 'Save' }).click();
-  await page.getByRole('button', { name: 'Get verification code' }).click();
-  await page.getByRole('button', { name: 'Check now' }).click();
+  await expect(page.getByRole('heading', { name: 'Before you can send' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: /Industries these sites work in/ })).toBeVisible();
   await page.getByRole('button', { name: 'Request quotes' }).click();
 

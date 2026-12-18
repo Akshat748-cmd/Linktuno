@@ -13,14 +13,14 @@ import {
   BODY_MAX,
   SUBJECT_MAX,
 } from '@linktuno/core';
-import type { AnalysisView, CreateCampaignResponse, DomainView, ProfileView, TargetView } from '@linktuno/shared-types';
+import type { AnalysisView, CreateCampaignResponse, ProfileView, TargetView } from '@linktuno/shared-types';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../../../components/AuthModal';
 import { Alert } from '../../../../components/Icons';
 import { SendReadiness } from '../../../../components/SendReadiness';
-import { ApiError, createCampaign, getAnalysis, getProfile, getTargets, listDomains, sendCampaign } from '../../../../lib/api';
+import { ApiError, createCampaign, getAnalysis, getProfile, getTargets, sendCampaign } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 async function loadAllTargets(id: string): Promise<TargetView[]> {
@@ -36,7 +36,6 @@ export default function ComposePage({ params }: { params: Promise<{ id: string }
   const [targets, setTargets] = useState<TargetView[] | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisView | null>(null);
   const [profile, setProfile] = useState<ProfileView | null>(null);
-  const [domain, setDomain] = useState<DomainView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -54,13 +53,12 @@ export default function ComposePage({ params }: { params: Promise<{ id: string }
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    Promise.all([loadAllTargets(id), getAnalysis(id), getProfile(), listDomains()])
-      .then(([t, a, p, d]) => {
+    Promise.all([loadAllTargets(id), getAnalysis(id), getProfile()])
+      .then(([t, a, p]) => {
         if (cancelled) return;
         setTargets(t);
         setAnalysis(a);
         setProfile(p);
-        setDomain(d.domains.find((x) => x.domain === a.analysedDomain) ?? null);
       })
       .catch((e) => !cancelled && setLoadError(e instanceof ApiError ? e.message : 'Could not load this page.'));
     return () => {
@@ -99,7 +97,7 @@ export default function ComposePage({ params }: { params: Promise<{ id: string }
 
   const missing = priced.filter((p) => p.minor === null || p.invalid);
   const templateErrors = validateTemplate({ subject, body });
-  const ready = Boolean(profile?.emailVerified && profile.profileComplete && domain?.verified);
+  const ready = Boolean(profile?.emailVerified && profile.profileComplete);
   const exchangeUrls = (draft?.exchangeUrls ?? []).filter((u) => u.trim());
 
   const preview = useMemo(() => {
@@ -214,7 +212,7 @@ export default function ComposePage({ params }: { params: Promise<{ id: string }
       <h1 className="res-title">Write your <span className="grad-text">message</span></h1>
       <p className="res-sub">One message goes to {selected.length} site{selected.length === 1 ? '' : 's'}, personalised for each.</p>
 
-      <SendReadiness profile={profile} analysedDomain={analysis.analysedDomain} domain={domain} onProfile={setProfile} onDomain={setDomain} />
+      <SendReadiness profile={profile} onProfile={setProfile} />
 
       <section className="card glass">
         <h2>Prices</h2>

@@ -131,7 +131,7 @@ describe.each(KINDS)('POST /api/campaigns [%s]', (kind) => {
     await bad({ body: 'y'.repeat(3001) });
   });
 
-  it('enforces the gates in order: email verified, profile, domain', async () => {
+  it('enforces the gates in order: email verified, profile (no domain verification needed)', async () => {
     const site: Site = {};
     const h = await setup(kind, { fetcher: siteFetcher(site) });
     const u = await h.signup('gate@example.com');
@@ -146,11 +146,6 @@ describe.each(KINDS)('POST /api/campaigns [%s]', (kind) => {
     await h.verifyEmail(u, 'gate@example.com');
     expect(await code()).toBe('PROFILE_INCOMPLETE');
     await u.patch('/api/me', { senderName: 'Gate', senderAddress: 'Somewhere 1' });
-    expect(await code()).toBe('DOMAIN_NOT_VERIFIED');
-    const d = (await u.post('/api/domains', { domain: 'mysite.com' })).json() as DomainView;
-    expect(await code()).toBe('DOMAIN_NOT_VERIFIED'); // registered but not verified
-    site.token = d.verifyToken;
-    await u.post(`/api/domains/${d.id}/verify`, {});
     expect((await u.post('/api/campaigns', body)).statusCode).toBe(201);
   });
 
@@ -187,12 +182,12 @@ describe.each(KINDS)('POST /api/campaigns [%s]', (kind) => {
     expect((await r.user.post('/api/campaigns', payload(r, { targets: [] }))).statusCode).toBe(400);
   });
 
-  it('link exchange: only URLs on a verified domain, at most 3, required when enabled', async () => {
+  it('link exchange: valid http(s) URLs, at most 3, required when enabled', async () => {
     const r = await readyUser(kind);
     const ex = (urls: string[], enabled = true) => r.user.post('/api/campaigns', payload(r, { linkExchange: { enabled, urls } }));
     expect((await ex([])).statusCode).toBe(422);
-    expect((await ex(['https://evil.example/page'])).statusCode).toBe(422);
-    expect((await ex(['https://mysite.com.evil.example/'])).statusCode).toBe(422);
+    expect((await ex(['ftp://evil.example/page'])).statusCode).toBe(422);
+    expect((await ex(['https://user:pass@mysite.com/x'])).statusCode).toBe(422);
     expect((await ex(['https://a.mysite.com/1', 'https://mysite.com/2', 'mysite.com/3', 'https://mysite.com/4'])).statusCode).toBe(422);
 
     const ok = await ex(['https://www.mysite.com/blog', 'mysite.com/tools']);
@@ -202,20 +197,8 @@ describe.each(KINDS)('POST /api/campaigns [%s]', (kind) => {
     expect((ok.json() as CreateCampaignResponse).sample.text).toContain('- https://mysite.com/tools');
 
     // off => URLs are ignored, not stored
-    const off = (await ex(['https://evil.example/x'], false)).json() as CreateCampaignResponse;
+    const off = (await ex(['ftp://evil.example/x'], false)).json() as CreateCampaignResponse;
     expect(off.campaign.linkExchange).toEqual({ enabled: false, urls: [] });
-  });
-
-  it('re-verifies a stale (>30 day) domain before creating and blocks when the tag is gone', async () => {
-    const r = await readyUser(kind);
-    if (r.h.db) await r.h.db.pool.query("update user_domains set verified_at = now() - interval '31 days'");
-    else return; // staleness needs a time-travel hook that only exists for the Postgres store
-    expect((await r.user.post('/api/campaigns', payload(r))).statusCode).toBe(201); // token still present -> re-verified
-    await r.h.db.pool.query("update user_domains set verified_at = now() - interval '31 days'");
-    r.site.token = undefined;
-    const res = await r.user.post('/api/campaigns', payload(r));
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toMatchObject({ error: { code: 'DOMAIN_NOT_VERIFIED' } });
   });
 
   it("campaigns are private: another user gets 403, anonymous 401, unknown 404", async () => {

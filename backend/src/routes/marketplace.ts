@@ -39,6 +39,19 @@ const STATUS: Record<OrderError['code'], number> = { NOT_FOUND: 404, FORBIDDEN: 
 
 export const MAX_EXCHANGE_RANK_GAP = 25;
 
+function isValidHttpUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.toLowerCase();
+  return host.includes('.') && !host.startsWith('.') && !host.endsWith('.');
+}
+
 const Money = z.number().int().min(0).max(100_000_000_00);
 const PlaceOrders = z.object({
   analysisId: z.string().uuid(),
@@ -49,11 +62,11 @@ const PlaceOrders = z.object({
   budgets: z.record(z.string().uuid(), Money).default({}),
   /** Optional dev/staging override email per targetId for testing 3-role flows (gated by ALLOW_CUSTOM_OUTREACH_EMAIL). */
   customEmails: z.record(z.string().uuid(), z.string().trim().email().max(254)).default({}),
-  /** Pages of the customer's own verified domains offered in an exchange. */
+  /** Pages offered in a link exchange. */
   exchangeUrls: z.array(z.string().url().max(2000)).max(3).default([]),
   /** Proposed editorial article headlines when `kind = 'free'`. */
   pitchTopics: z.array(z.string().trim().min(6).max(160)).max(5).default([]),
-  /** Optional writing samples on the customer's verified domains when `kind = 'free'`. */
+  /** Optional writing samples when `kind = 'free'`. */
   sampleUrls: z.array(z.string().url().max(2000)).max(3).default([]),
   /** Optional: exact anchor text for the link, and a brief or draft for the publisher. Both can be edited later. */
   anchorText: z.string().trim().max(80).optional(),
@@ -153,16 +166,20 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (chosen.some((t) => !t)) return reply.code(400).send(err('BAD_INPUT', 'One of the sites is not part of this analysis.'));
     const allowedIds = new Set(analysis.targets.slice(0, deps.siteLimitFor ? await deps.siteLimitFor(u.id) : Infinity).map((t) => t.id));
     if (chosen.some((t) => !allowedIds.has(t!.id))) return reply.code(402).send(err('UPGRADE_REQUIRED', 'These sites are part of the full list. Upgrade to reach out to them.'));
-    // Only pages on the customer's own VERIFIED domains may be offered (and only the page being promoted must be theirs too).
-    const verified = (await accounts.listDomains(u.id)).filter((d) => d.verifiedAt).map((d) => d.domain);
-    const onVerified = (raw: string) => {
-      const host = new URL(raw).hostname.toLowerCase().replace(/^www\./, '');
-      return verified.some((d) => host === d || host.endsWith(`.${d}`));
-    };
-    if (!/^https?:$/.test(new URL(body.data.targetUrl).protocol) || !onVerified(body.data.targetUrl)) return reply.code(400).send(err('BAD_INPUT', 'The page to link must be on one of your verified domains.'));
+    if (!u.emailVerified) return reply.code(403).send(err('EMAIL_NOT_VERIFIED', 'Verify your email address before sending.'));
+    const profile = await accounts.getProfile(u.id);
+    if (!profile.senderName || !profile.senderAddress) {
+      return reply.code(403).send(err('PROFILE_INCOMPLETE', 'Add your name and postal address in your profile before sending.'));
+    }
+    if (await accounts.isSendingSuspended(u.id)) {
+      return reply.code(403).send(err('SENDING_SUSPENDED', 'Sending is paused for your account. Contact support.'));
+    }
+    if (!isValidHttpUrl(body.data.targetUrl)) {
+      return reply.code(400).send(err('BAD_INPUT', 'Enter a valid http(s) URL for the page you want linked.'));
+    }
     if (body.data.kind === 'exchange') {
-      if (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x))) {
-        return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 pages from your verified domains.'));
+      if (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every(isValidHttpUrl)) {
+        return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 valid http(s) page URLs.'));
       }
       let ownRank = analysis.ownRank ?? null;
       if (ownRank === null && deps.providers?.metrics) {
@@ -196,8 +213,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
       if (body.data.pitchTopics.length === 0) {
         return reply.code(400).send(err('BAD_INPUT', 'Add at least one editorial topic idea for a free guest-post pitch.'));
       }
-      if (!body.data.sampleUrls.every((x) => /^https?:\/\//.test(x) && onVerified(x))) {
-        return reply.code(400).send(err('BAD_INPUT', 'Writing sample URLs must be on one of your verified domains.'));
+      if (!body.data.sampleUrls.every(isValidHttpUrl)) {
+        return reply.code(400).send(err('BAD_INPUT', 'Writing sample URLs must be valid http(s) URLs.'));
       }
     }
     const placed: Order[] = [];

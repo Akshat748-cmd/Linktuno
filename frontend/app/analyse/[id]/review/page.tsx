@@ -1,7 +1,7 @@
 'use client';
 
 import { formatPrice, parsePriceToMinor } from '@linktuno/core';
-import type { DomainView, ProfileView, TargetView } from '@linktuno/shared-types';
+import type { ProfileView, TargetView } from '@linktuno/shared-types';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useEffect, useMemo, useState } from 'react';
@@ -9,10 +9,25 @@ import { useAuth } from '../../../../components/AuthModal';
 import { Alert } from '../../../../components/Icons';
 import { SendReadiness } from '../../../../components/SendReadiness';
 import { formatContactLabel, SITE_TYPE_LABELS, TargetInsights } from '../../../../components/TargetInsights';
-import { ApiError, getAnalysis, getProfile, getTargets, getWallet, listDomains, placeOrders, type OrderKind } from '../../../../lib/api';
+import { ApiError, getAnalysis, getProfile, getTargets, getWallet, placeOrders, type OrderKind } from '../../../../lib/api';
 import { loadDraft, saveDraft, type Draft } from '../../../../lib/draft';
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function isValidHttpUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  let u: URL;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.toLowerCase();
+  return host.includes('.') && !host.startsWith('.') && !host.endsWith('.');
+}
 
 export default function ReviewPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -22,7 +37,6 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
   const [selected, setSelected] = useState<TargetView[] | null>(null);
   const [analysed, setAnalysed] = useState<string>('');
   const [profile, setProfile] = useState<ProfileView | null>(null);
-  const [domains, setDomains] = useState<DomainView[]>([]);
   const [targetUrl, setTargetUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -48,12 +62,11 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
             page += 1;
           }
         }
-        const [a, pr, ds] = await Promise.all([getAnalysis(id), getProfile(), listDomains()]);
+        const [a, pr] = await Promise.all([getAnalysis(id), getProfile()]);
         if (cancelled) return;
         setSelected(found);
         setAnalysed(a.analysedDomain);
         setProfile(pr);
-        setDomains(ds.domains);
         setTargetUrl((cur) => cur || `https://${a.analysedDomain}`);
         getWallet().then((w) => !cancelled && setAllowCustomEmail(Boolean(w.allowCustomOutreachEmail))).catch(() => undefined);
       } catch (e) {
@@ -74,17 +87,6 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
     setDraft(nextDraft);
     setSelected((prev) => (prev ? prev.filter((t) => t.id !== targetId) : prev));
   }
-
-  const domain = domains.find((d) => d.domain === analysed) ?? null;
-  const verified = domains.filter((d) => d.verified).map((d) => d.domain);
-  const onVerified = (raw: string) => {
-    try {
-      const h = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.replace(/^www\./, '').toLowerCase();
-      return verified.some((d) => h === d || h.endsWith(`.${d}`));
-    } catch {
-      return false;
-    }
-  };
 
   // Summary counts + Industry-grouped targets for the final review screen.
   const { industries, groupedByIndustry } = useMemo(() => {
@@ -109,13 +111,13 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
   const pitchTopics = (draft?.pitchTopics ?? []).map((t) => t.trim()).filter((t) => t.length >= 6);
   const sampleUrls = (draft?.sampleUrls ?? []).map((u) => u.trim()).filter(Boolean);
 
-  const ready = Boolean(profile?.emailVerified && domain?.verified);
-  const targetOk = targetUrl.trim() !== '' && onVerified(targetUrl);
+  const ready = Boolean(profile?.emailVerified && profile?.profileComplete);
+  const targetOk = targetUrl.trim() !== '' && isValidHttpUrl(targetUrl);
   const modeValid =
     kind === 'exchange'
-      ? exchangeUrls.length > 0 && exchangeUrls.every(onVerified)
+      ? exchangeUrls.length > 0 && exchangeUrls.every(isValidHttpUrl)
       : kind === 'free'
-        ? pitchTopics.length > 0 && sampleUrls.every(onVerified)
+        ? pitchTopics.length > 0 && sampleUrls.every(isValidHttpUrl)
         : true;
   const customEmailMap = useMemo(() => {
     const out: Record<string, string> = {};
@@ -204,7 +206,7 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
             : 'We send your tailored editorial topic headlines and writing samples to each publication.'}
       </p>
 
-      {profile && <SendReadiness profile={profile} analysedDomain={analysed} domain={domain} onProfile={setProfile} onDomain={(d) => setDomains((all) => [...all.filter((x) => x.domain !== d.domain), d])} />}
+      {profile && <SendReadiness profile={profile} onProfile={setProfile} />}
 
       {industries.length > 0 && (
         <section className="card glass">
@@ -219,12 +221,12 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
         <label className="field" style={{ display: 'block', marginTop: 10 }}>
           <span>Page you want linked</span>
           <input style={{ width: '100%' }} value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} placeholder={`https://${analysed || 'yoursite.com'}/page`} />
-          {targetUrl && !targetOk && verified.length > 0 && <span className="hint error">Must be a page on one of your verified domains.</span>}
+          {targetUrl && !targetOk && <span className="hint error">Enter a valid page URL (e.g. https://yoursite.com/page).</span>}
         </label>
         {kind === 'exchange' && (
           <div style={{ marginTop: 12 }}>
             <strong>Pages you offer in return</strong>
-            <ul>{exchangeUrls.map((u) => <li key={u}>{u}{!onVerified(u) && <span className="hint error"> · not on a verified domain</span>}</li>)}</ul>
+            <ul>{exchangeUrls.map((u) => <li key={u}>{u}{!isValidHttpUrl(u) && <span className="hint error"> · invalid URL</span>}</li>)}</ul>
           </div>
         )}
         {kind === 'free' && (
@@ -234,7 +236,7 @@ export default function ReviewPage({ params }: { params: Promise<{ id: string }>
             {sampleUrls.length > 0 && (
               <>
                 <strong>Writing samples</strong>
-                <ul>{sampleUrls.map((u) => <li key={u}>{u}{!onVerified(u) && <span className="hint error"> · not on a verified domain</span>}</li>)}</ul>
+                <ul>{sampleUrls.map((u) => <li key={u}>{u}{!isValidHttpUrl(u) && <span className="hint error"> · invalid URL</span>}</li>)}</ul>
               </>
             )}
           </div>

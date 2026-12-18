@@ -51,17 +51,19 @@ export function toCampaignView(c: StoredCampaign): CampaignView {
   };
 }
 
-function normaliseExchangeUrl(raw: string, verifiedDomains: string[]): string | null {
+function normaliseExchangeUrl(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
   let u: URL;
   try {
-    u = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
+    u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
   } catch {
     return null;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
   if (u.username || u.password) return null;
-  const host = u.hostname.toLowerCase().replace(/^www\./, '');
-  if (!verifiedDomains.some((d) => host === d || host.endsWith(`.${d}`))) return null;
+  const host = u.hostname.toLowerCase();
+  if (!host.includes('.') || host.startsWith('.') || host.endsWith('.')) return null;
   return u.href;
 }
 
@@ -94,11 +96,10 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: CampaignRoute
       return reply.code(422).send(err('NO_CONTACT', `No contact email for: ${noContact.join(', ')}.`, { domains: noContact }));
     }
 
-    // 4-6. email verified, profile complete, not suspended, analysed domain verified (re-verified if stale)
+    // 4-5. email verified, profile complete, not suspended
     const gate = await checkSendGates({ user, analysis, accounts, fetcher });
     if (!gate.ok) return reply.code(gate.status).send(err(gate.code, gate.message));
     const profile = gate.profile;
-    const verifiedDomains = gate.domains.filter((d) => d.verifiedAt).map((d) => d.domain);
 
     // 7. template valid
     const templateErrors = validateTemplate({ subject: body.subject, body: body.body });
@@ -135,16 +136,16 @@ export function registerCampaignRoutes(app: FastifyInstance, deps: CampaignRoute
       return reply.code(422).send(err('PRICE_MISSING', `Set a price (or a category default) for: ${missing.join(', ')}.`, { domains: missing }));
     }
 
-    // 9. link-exchange URLs on a verified domain
+    // 9. link-exchange URLs must be valid http(s) URLs
     let exchangeUrls: string[] = [];
     if (body.linkExchange.enabled) {
       const raw = body.linkExchange.urls.map((u) => u.trim()).filter(Boolean);
       if (raw.length === 0 || raw.length > BODY_MAX_URLS) {
         return reply.code(422).send(err('EXCHANGE_INVALID', `Add 1 to ${BODY_MAX_URLS} link exchange URLs.`));
       }
-      const normalised = raw.map((u) => normaliseExchangeUrl(u, verifiedDomains));
+      const normalised = raw.map((u) => normaliseExchangeUrl(u));
       if (normalised.some((u) => u === null)) {
-        return reply.code(422).send(err('EXCHANGE_INVALID', 'Link exchange URLs must be on one of your verified domains.'));
+        return reply.code(422).send(err('EXCHANGE_INVALID', 'Link exchange URLs must be valid http(s) URLs.'));
       }
       exchangeUrls = normalised as string[];
     }
