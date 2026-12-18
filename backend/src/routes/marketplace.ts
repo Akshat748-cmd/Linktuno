@@ -344,7 +344,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
   );
   app.post('/api/operator/orders/:id/verify', (req, reply) =>
     op(req, reply, async (id) => {
-      const o = await orders.verifyAndRelease(id, linkChecker);
+      const o = await orders.verifyAndRelease(id, linkChecker, {
+        requirePublisherDomain: config.NODE_ENV === 'production' && config.FETCH_FIXTURES !== 'true',
+      });
       if (o.status === 'failed_verification') await deps.onOrderRefunded?.(o);
       return o;
     }),

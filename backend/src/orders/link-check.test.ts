@@ -44,4 +44,26 @@ describe('link checker', () => {
     expect(await checkPaid(page('<a rel="ugc" href="https://mine.com/page">x</a>'))).toBe(false);
     expect(await checkPaid(page('<a rel="sponsored" href="https://mine.com/page">x</a>', '<meta name="robots" content="noindex">'))).toBe(false);
   });
+
+  it('rejects self-links and enforces expectedHost when configured', async () => {
+    const html = page('<a href="https://mine.com/page">x</a>');
+    expect(await createLinkChecker(fakeFetcher({ status: 200, body: html }))('https://mine.com/blog/post', 'https://mine.com/page')).toBe(false);
+
+    const checkPub = (url: string, finalUrl = url) =>
+      createLinkChecker(async () => ({
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+        body: Buffer.from(html),
+        text: () => html,
+        finalUrl,
+        redirects: finalUrl === url ? 0 : 1,
+      }))(url, 'https://mine.com/page', null, { expectedHost: 'pub.com' });
+
+    expect(await checkPub('https://pub.com/post')).toBe(true);
+    expect(await checkPub('https://www.pub.com/post')).toBe(true);
+    expect(await checkPub('https://blog.pub.com/post')).toBe(true);
+    expect(await checkPub('https://other-site.com/post')).toBe(false);
+    expect(await checkPub('https://pub.com/redir', 'https://other-site.com/post')).toBe(false);
+    expect(await checkPub('https://pub.com/redir', 'https://mine.com/post')).toBe(false);
+  });
 });

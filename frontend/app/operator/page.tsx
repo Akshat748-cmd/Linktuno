@@ -5,14 +5,16 @@ import { useAuth } from '../../components/AuthModal';
 import { ApiError, opAction, opListOrders, opMarkPaid, opMessages, opPayables, opQuotas, opSendTestQuotaAlert, type OrderMessageView, type OrderStatus, type OrderView, type PayableView, type QuotaSnapshotView } from '../../lib/api';
 import { money, STATUS_LABEL } from '../../lib/orders-ui';
 
-const QUEUES: { status: OrderStatus; title: string }[] = [
+const QUEUES: { status: OrderStatus; label?: string; title: string }[] = [
   { status: 'matched', title: 'Not yet contacted' },
   { status: 'contacted', title: 'Waiting for the publisher: enter their quote' },
   { status: 'held', title: 'Paid and held: publish, then add the link' },
   { status: 'published', title: 'Published: verify the link' },
+  { status: 'released', label: 'released', title: 'Completed: link verified & payout released' },
+  { status: 'failed_verification', label: 'failed', title: 'Verification failed: buyer refunded' },
 ];
 
-function Payouts() {
+function Payouts({ refreshKey }: { refreshKey: number }) {
   const [rows, setRows] = useState<PayableView[]>([]);
   const [refs, setRefs] = useState<Record<string, string>>({});
   const [note, setNote] = useState<string | null>(null);
@@ -23,7 +25,7 @@ function Payouts() {
       /* the page already handles access errors */
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
 
   async function paid(p: PayableView) {
     const reference = (refs[p.domain] ?? '').trim();
@@ -84,9 +86,10 @@ export default function OperatorPage() {
   const [open, setOpen] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<OrderMessageView[]>([]);
   const [value, setValue] = useState('');
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<{ tone: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [denied, setDenied] = useState(false);
   const [sendingDealLink, setSendingDealLink] = useState<string | null>(null);
+  const [payoutRefresh, setPayoutRefresh] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -115,10 +118,21 @@ export default function OperatorPage() {
     setNote(null);
     try {
       const r = await opAction(id, action, body);
-      setNote(`Order is now: ${STATUS_LABEL[r.order.status].text}`);
+      if (action === 'verify') {
+        if (r.order.status === 'released') {
+          setNote({ tone: 'ok', text: `✓ Link verified for ${r.order.domain} — Complete! Publisher payout queued.` });
+          setPayoutRefresh((n) => n + 1);
+        } else if (r.order.status === 'failed_verification') {
+          setNote({ tone: 'err', text: `✕ Link verification failed for ${r.order.domain}. Buyer escrow has been refunded.` });
+        } else {
+          setNote({ tone: 'info', text: `Order is now: ${STATUS_LABEL[r.order.status].text}` });
+        }
+      } else {
+        setNote({ tone: 'ok', text: `Order is now: ${STATUS_LABEL[r.order.status].text}` });
+      }
       await load();
     } catch (e) {
-      setNote(e instanceof ApiError ? e.message : 'Action failed.');
+      setNote({ tone: 'err', text: e instanceof ApiError ? e.message : 'Action failed.' });
     }
   }
   async function sendDealLink(id: string) {
@@ -134,9 +148,9 @@ export default function OperatorPage() {
       });
       const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: { message?: string } } | null;
       if (!res.ok) {
-        setNote(data?.error?.message ?? 'Could not send deal portal link.');
+        setNote({ tone: 'err', text: data?.error?.message ?? 'Could not send deal portal link.' });
       } else {
-        setNote('Deal portal link (Email #2) sent to publisher.');
+        setNote({ tone: 'ok', text: 'Deal portal link (Email #2) sent to publisher.' });
         try {
           setMsgs((await opMessages(id)).messages);
         } catch {
@@ -144,7 +158,7 @@ export default function OperatorPage() {
         }
       }
     } catch {
-      setNote('Could not send deal portal link.');
+      setNote({ tone: 'err', text: 'Could not send deal portal link.' });
     }
     setSendingDealLink(null);
   }
@@ -156,10 +170,26 @@ export default function OperatorPage() {
     <div className="col wide">
       <h1 className="res-title">Operator <span className="grad-text">queue</span></h1>
       <div className="seg" role="group" aria-label="Queue">
-        {QUEUES.map((q) => <button key={q.status} className={status === q.status ? 'on' : ''} aria-pressed={status === q.status} onClick={() => { setStatus(q.status); setOpen(null); }}>{q.status}</button>)}
+        {QUEUES.map((q) => (
+          <button key={q.status} className={status === q.status ? 'on' : ''} aria-pressed={status === q.status} onClick={() => { setStatus(q.status); setOpen(null); }}>
+            {q.label ?? q.status}
+          </button>
+        ))}
       </div>
       <p className="res-sub">{QUEUES.find((q) => q.status === status)?.title}</p>
-      {note && <div className="hint" role="status" style={{ marginTop: 12 }}>{note}</div>}
+      {note && (
+        <div
+          className={note.tone === 'err' ? 'hint error' : 'card glass'}
+          role="status"
+          style={
+            note.tone === 'err'
+              ? { marginTop: 12, padding: '12px 14px', borderRadius: 10, background: '#fef2f2', border: '1px solid #fecaca', fontWeight: 600 }
+              : { marginTop: 12, marginBottom: 12, padding: '12px 16px', borderColor: note.tone === 'ok' ? '#86efac' : undefined, color: note.tone === 'ok' ? '#166534' : undefined, fontWeight: 600 }
+          }
+        >
+          {note.text}
+        </div>
+      )}
       <section className="card glass table-card">
         {orders.length === 0 && <p className="sub">Nothing here.</p>}
         {orders.map((o) => (
@@ -195,12 +225,27 @@ export default function OperatorPage() {
                   </div>
                 )}
                 {(o.status === 'published') && <div className="inline-form"><button className="btn btn-primary" onClick={() => void run(o.id, 'verify')}>Check link and release payment</button></div>}
+                {(o.status === 'released' || o.status === 'failed_verification') && (
+                  <div className="sub" style={{ marginTop: 8 }}>
+                    {o.liveUrl && (
+                      <p style={{ margin: '0 0 6px' }}>
+                        <strong>Live URL:</strong>{' '}
+                        <a href={o.liveUrl} target="_blank" rel="noopener noreferrer">{o.liveUrl}</a>
+                      </p>
+                    )}
+                    {o.publisherPrice !== null && o.total !== null && (
+                      <p style={{ margin: 0 }}>
+                        Publisher payout: {money(o.publisherPrice, o.currency)} · Total charged: {money(o.total, o.currency)}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
         ))}
       </section>
-      <Payouts />
+      <Payouts refreshKey={payoutRefresh} />
       <Quotas />
     </div>
   );

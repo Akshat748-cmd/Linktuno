@@ -39,7 +39,7 @@ describe('email templates', () => {
     expect(out.html).toContain(`href="${resetUrl}"`);
   });
 
-  it('renderOutreachEmail (Email #1) is plain-text human copy with real senderName and no portal link by default', () => {
+  it('renderOutreachEmail (Email #1) uses lightweight single-column HTML + plain text, real senderName, and no portal link by default', () => {
     const base = {
       site: 'mysite.com',
       targetDomain: 'pubblog.com',
@@ -60,7 +60,6 @@ describe('email templates', () => {
     const paid = renderOutreachEmail({ ...base, kind: 'paid', exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
     expect(paid.subject).toBe('Quick question about contributing to pubblog.com');
     expect(paid.subject).not.toMatch(/sponsored post enquiry/i);
-    expect(paid.html).toBeUndefined();
     expect(paid.text).toContain('mysite.com');
     expect(paid.text).toContain('pubblog.com');
     expect(paid.text).toContain('Asha Rao');
@@ -68,28 +67,40 @@ describe('email templates', () => {
     expect(paid.text).not.toContain('/p/');
     expect(paid.text).not.toContain(base.replyUrl);
     expect(paid.text).not.toMatch(/Respond in 1 Click|Sponsored post enquiry/i);
+    // Primary-tab lightweight HTML checks: comfortable margins & signature, no layout tables/buttons, max 2 links, no raw unsub URL text
+    expect(paid.html).toContain('max-width:600px;margin:0;padding:16px 20px');
+    expect(paid.html).toContain('Asha Rao');
+    expect(paid.html).toContain('Partnerships');
+    expect(paid.html).toContain(`href="${base.unsubUrl}"`);
+    expect(paid.html).toContain('opt out here</a>');
+    expect(paid.html).not.toContain('<table');
+    expect(paid.html).not.toContain('#2563eb');
+    expect(paid.html).not.toContain('/p/');
+    expect(paid.html.match(/<a /g)?.length ?? 0).toBeLessThanOrEqual(2);
 
     // Fallback signer when senderName is absent
     const fallback = renderOutreachEmail({ ...base, kind: 'paid', senderName: null, exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
     expect(fallback.text).toContain('Editorial team for mysite.com');
+    expect(fallback.html).toContain('Editorial team for mysite.com');
 
     // Optional includePortalLink=true includes replyUrl when explicitly requested
     const withLink = renderOutreachEmail({ ...base, kind: 'paid', includePortalLink: true, exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
     expect(withLink.text).toContain(base.replyUrl);
-    expect(withLink.html).toBeUndefined();
+    expect(withLink.html).toContain(base.replyUrl);
 
     const exchange = renderOutreachEmail({ ...base, kind: 'exchange', pitchTopics: [], sampleUrls: [] });
     expect(exchange.subject).toBe('Content collaboration idea: mysite.com & pubblog.com');
-    expect(exchange.html).toBeUndefined();
     expect(exchange.text).toContain('https://mysite.com/partners');
     expect(exchange.text).not.toContain('/p/');
+    expect(exchange.html).not.toContain('/p/');
 
     const free = renderOutreachEmail({ ...base, kind: 'free', exchangeUrls: [] });
     expect(free.subject).toBe('Article idea for pubblog.com');
-    expect(free.html).toBeUndefined();
     expect(free.text).toContain('Cloud Security');
     expect(free.text).toContain('https://mysite.com/post-1');
     expect(free.text).not.toContain('/p/');
+    expect(free.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(free.html).not.toContain('<img src=x');
   });
 
   it('renderDealPortalEmail (Email #2) includes signed replyUrl, Escrow explanation, and escapes HTML inputs', () => {
@@ -119,6 +130,10 @@ describe('email templates', () => {
     expect(paid.html).toContain(base.unsubUrl);
     expect(paid.html).toContain('Appic Softwares &lt;Jaipur&gt;');
     expect(paid.html).toContain('Escrow Deal Portal');
+    expect(paid.html).toContain('Your site (Publisher)');
+    expect(paid.html).toContain('Client website');
+    expect(paid.html).toContain('Page to link');
+    expect(paid.html).toContain('pubblog.&#8203;com');
 
     const free = renderDealPortalEmail({ ...base, kind: 'free', exchangeUrls: [] });
     expect(free.subject).toBe('Re: Article idea for pubblog.com');

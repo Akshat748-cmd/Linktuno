@@ -61,6 +61,7 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const [draft, setDraft] = useState<Draft | null>(null);
   const [walletCurrency, setWalletCurrency] = useState<Currency | null>(null);
   const [triedNext, setTriedNext] = useState(false);
+  const [showExcluded, setShowExcluded] = useState(false);
   const [poll, setPoll] = useState(0);
   const [askExchange, setAskExchange] = useState(false);
   const [loadingTopics, setLoadingTopics] = useState(false);
@@ -135,6 +136,18 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const setPrice = (tid: string, value: string) => update((d) => ({ ...d, selected: { ...d.selected, [tid]: value } }));
 
   const selectable = useMemo(() => (data?.items ?? []).filter(canSelectTarget), [data, canSelectTarget]);
+  const { eligibleItems, excludedCompetitors } = useMemo(() => {
+    const items = data?.items ?? [];
+    const excluded = items.filter((t) => t.siteType === 'competitor');
+    const eligible = items
+      .filter((t) => t.siteType !== 'competitor')
+      .sort((a, b) => {
+        const score = (t: TargetView) =>
+          (canSelectTarget(t) ? 4 : 0) + (t.acceptsGuestPosts === true ? 2 : 0) + (t.catalog?.acceptsPaid || t.catalog?.acceptsExchange || t.catalog?.acceptsFree ? 1 : 0);
+        return score(b) - score(a);
+      });
+    return { eligibleItems: eligible, excludedCompetitors: excluded };
+  }, [data, canSelectTarget]);
   const allOnPage = selectable.length > 0 && selectable.every((t) => draft && t.id in draft.selected);
   const togglePage = () =>
     update((d) => {
@@ -206,6 +219,67 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
     );
   }
 
+  function renderTargetRow(t: TargetView) {
+    const isCompetitor = t.siteType === 'competitor';
+    const on = Boolean(!isCompetitor && draft && t.id in draft.selected);
+    const text = draft?.selected[t.id] ?? '';
+    const pErr = on && isPaid ? priceError(text) : null;
+    const swapReason = !isCompetitor && isExchange ? exchangeIneligibleReason(t, ownRank) : null;
+    const disabled = (!t.contactAvailable || swapReason !== null) && !on;
+    return (
+      <article key={t.id} className={`target sel glass ${on ? 'picked' : ''}`}>
+        {isCompetitor ? (
+          <span className="chip muted" style={{ flex: 'none' }} aria-label={`${t.domain} excluded: direct competitor`}>
+            Direct competitor — excluded
+          </span>
+        ) : (
+          <label className="check" aria-label={`Include ${t.domain}`}>
+            <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(t)} />
+          </label>
+        )}
+        <div className="t-body">
+          <div className="t-domain">{t.domain}</div>
+          <div className="t-title" title={t.title}>{t.title}</div>
+          <TargetInsights target={t} limit={3} showIndustries={false} />
+          <div className="t-meta">
+            <span className={`chip ${t.siteType === 'listicle' ? 'accent' : ''}`}>
+              {SITE_TYPE_LABELS[t.siteType] ?? 'Blog'}
+            </span>
+            {typeof t.metrics['rank'] === 'number' && <span className="chip">Rank {Math.round(t.metrics['rank'])}</span>}
+            {typeof t.metrics['keywordsAbove'] === 'number' && <span className="chip accent">{t.metrics['keywordsAbove']} keywords above you</span>}
+            <span className={`chip ${t.contactAvailable ? 'ok' : ''}`}>
+              <span className="dot" />
+              {formatContactLabel(t)}
+            </span>
+            {t.catalog?.acceptsPaid && t.catalog.paidPriceMinor !== null && (
+              <span className="chip accent">
+                Instant quote {t.catalog.currency === 'USD' ? '$' : '₹'}{Math.round(t.catalog.paidPriceMinor / 100)}
+              </span>
+            )}
+            {t.catalog?.acceptsExchange && <span className="chip accent">Swap-friendly</span>}
+            {t.catalog?.acceptsFree && <span className="chip accent">Open to pitches</span>}
+          </div>
+          {!isCompetitor && !t.contactAvailable && t.contactStatus !== 'pending' && <div className="hint">Can&apos;t select: no contact email found.</div>}
+          {swapReason && <div className="hint error">{swapReason}</div>}
+        </div>
+        {on && isPaid && (
+          <label className="price">
+            <span className="sr-only">Your budget for {t.domain}</span>
+            <span className="cur">{draft?.currency === 'USD' ? '$' : '₹'}</span>
+            <input
+              inputMode="decimal"
+              placeholder="Max budget (optional)"
+              value={text}
+              aria-invalid={pErr ? true : undefined}
+              onChange={(e) => setPrice(t.id, e.target.value)}
+            />
+            {pErr && <span className="hint error">{pErr}</span>}
+          </label>
+        )}
+      </article>
+    );
+  }
+
   return (
     <div className="col wide">
       <Link href={`/analyse/${id}`} className="back-link">← Results</Link>
@@ -247,68 +321,35 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       {!data ? (
         <div className="targets">{[0, 1, 2, 3].map((i) => <div key={i} className="skel glass" />)}</div>
       ) : (
-        <div className="targets">
-          {data.items.map((t) => {
-            const isCompetitor = t.siteType === 'competitor';
-            const on = Boolean(!isCompetitor && draft && t.id in draft.selected);
-            const text = draft?.selected[t.id] ?? '';
-            const pErr = on && isPaid ? priceError(text) : null;
-            const swapReason = !isCompetitor && isExchange ? exchangeIneligibleReason(t, ownRank) : null;
-            const disabled = (!t.contactAvailable || swapReason !== null) && !on;
-            return (
-              <article key={t.id} className={`target sel glass ${on ? 'picked' : ''}`}>
-                {isCompetitor ? (
-                  <span className="chip muted" style={{ flex: 'none' }} aria-label={`${t.domain} excluded: direct competitor`}>
-                    Direct competitor — excluded
-                  </span>
-                ) : (
-                  <label className="check" aria-label={`Include ${t.domain}`}>
-                    <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(t)} />
-                  </label>
-                )}
-                <div className="t-body">
-                  <div className="t-domain">{t.domain}</div>
-                  <div className="t-title" title={t.title}>{t.title}</div>
-                  <TargetInsights target={t} limit={3} showIndustries={false} />
-                  <div className="t-meta">
-                    <span className={`chip ${t.siteType === 'listicle' ? 'accent' : ''}`}>
-                      {SITE_TYPE_LABELS[t.siteType] ?? 'Blog'}
-                    </span>
-                    {typeof t.metrics['rank'] === 'number' && <span className="chip">Rank {Math.round(t.metrics['rank'])}</span>}
-                    {typeof t.metrics['keywordsAbove'] === 'number' && <span className="chip accent">{t.metrics['keywordsAbove']} keywords above you</span>}
-                    <span className={`chip ${t.contactAvailable ? 'ok' : ''}`}>
-                      <span className="dot" />
-                      {formatContactLabel(t)}
-                    </span>
-                    {t.catalog?.acceptsPaid && t.catalog.paidPriceMinor !== null && (
-                      <span className="chip accent">
-                        Instant quote {t.catalog.currency === 'USD' ? '$' : '₹'}{Math.round(t.catalog.paidPriceMinor / 100)}
-                      </span>
-                    )}
-                    {t.catalog?.acceptsExchange && <span className="chip accent">Swap-friendly</span>}
-                    {t.catalog?.acceptsFree && <span className="chip accent">Open to pitches</span>}
-                  </div>
-                  {!isCompetitor && !t.contactAvailable && t.contactStatus !== 'pending' && <div className="hint">Can&apos;t select: no contact email found.</div>}
-                  {swapReason && <div className="hint error">{swapReason}</div>}
+        <>
+          {eligibleItems.length === 0 && excludedCompetitors.length > 0 ? (
+            <section className="card glass" style={{ marginBottom: 14 }}>
+              <p className="sub" style={{ margin: 0 }}>
+                All sites on this page were excluded as direct competitors. Try the next page or run a fresh analysis for editorial blogs and publications.
+              </p>
+            </section>
+          ) : (
+            <div className="targets">{eligibleItems.map(renderTargetRow)}</div>
+          )}
+
+          {excludedCompetitors.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                aria-expanded={showExcluded}
+                onClick={() => setShowExcluded((v) => !v)}
+              >
+                {showExcluded ? 'Hide' : 'Show'} excluded competitors ({excludedCompetitors.length})
+              </button>
+              {showExcluded && (
+                <div className="targets" style={{ marginTop: 10 }}>
+                  {excludedCompetitors.map(renderTargetRow)}
                 </div>
-                {on && isPaid && (
-                  <label className="price">
-                    <span className="sr-only">Your budget for {t.domain}</span>
-                    <span className="cur">{draft?.currency === 'USD' ? '$' : '₹'}</span>
-                    <input
-                      inputMode="decimal"
-                      placeholder="Max budget (optional)"
-                      value={text}
-                      aria-invalid={pErr ? true : undefined}
-                      onChange={(e) => setPrice(t.id, e.target.value)}
-                    />
-                    {pErr && <span className="hint error">{pErr}</span>}
-                  </label>
-                )}
-              </article>
-            );
-          })}
-        </div>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {data && data.totalPages > 1 && (

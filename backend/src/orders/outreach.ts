@@ -189,7 +189,7 @@ export class OutreachService {
     const profile = this.d.accounts ? await this.d.accounts.getProfile(order.userId) : null;
     const senderName = profile?.senderName?.trim() || null;
 
-    const { subject, text } = renderOutreachEmail({
+    const { subject, text, html } = renderOutreachEmail({
       kind: order.kind,
       site,
       targetDomain: order.domain,
@@ -214,6 +214,7 @@ export class OutreachService {
         replyTo: buildReplyTo(order.id, config),
         subject,
         text,
+        html,
         headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'X-Linktuno-Order': order.id },
       },
       { idempotencyKey: `order-outreach:${order.id}` },

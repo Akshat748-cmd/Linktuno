@@ -225,6 +225,10 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
       <section className="card glass" style={{ marginBottom: 16 }}>
         <h2>Request details</h2>
         <dl className="kv">
+          <dt>Publisher site</dt>
+          <dd><strong>{card.domain}</strong></dd>
+          <dt>Client website</dt>
+          <dd>{card.customerDomain}</dd>
           <dt>Type</dt>
           <dd>
             {card.kind === 'exchange'
@@ -235,7 +239,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
           </dd>
           {card.targetUrl && (
             <>
-              <dt>Reference page</dt>
+              <dt>Page to link</dt>
               <dd><a href={card.targetUrl} target="_blank" rel="noopener noreferrer">{card.targetUrl}</a></dd>
             </>
           )}

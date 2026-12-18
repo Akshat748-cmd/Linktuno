@@ -67,6 +67,8 @@ const toOrder = (r: Row): Order => ({
 export interface LinkCheckOptions {
   /** Paid placements may carry rel="sponsored" per Google Spam Policies; editorial/exchange links must stay plain followed links. */
   allowSponsored?: boolean;
+  /** When set, `liveUrl` and its final redirect host must belong to this publisher domain (exact or subdomain). */
+  expectedHost?: string;
 }
 
 /** Called by `verifyAndRelease`: true only if our own check sees the link live on the publisher's page. */
@@ -231,13 +233,16 @@ export class OrderService {
    * Runs OUR link check. Pass: verified, then released (publisher credited, fee kept). Fail: failed_verification and the
    * customer's hold is refunded in full. The checker runs outside the database transaction (it does network I/O).
    */
-  async verifyAndRelease(orderId: string, check: LinkChecker): Promise<Order> {
+  async verifyAndRelease(orderId: string, check: LinkChecker, opts?: { requirePublisherDomain?: boolean }): Promise<Order> {
     const o = await this.get(orderId);
     if (o.status !== 'published') throw new OrderError('BAD_TRANSITION', `Cannot verify an order that is ${o.status}`);
     if (!o.liveUrl || !o.targetUrl) throw new OrderError('BAD_INPUT', 'Order needs liveUrl and targetUrl');
     let ok = false;
     try {
-      ok = await check(o.liveUrl, o.targetUrl, o.anchorText, { allowSponsored: o.kind === 'paid' });
+      ok = await check(o.liveUrl, o.targetUrl, o.anchorText, {
+        allowSponsored: o.kind === 'paid',
+        ...(opts?.requirePublisherDomain ? { expectedHost: o.domain } : {}),
+      });
     } catch {
       ok = false;
     }

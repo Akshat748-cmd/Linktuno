@@ -24,6 +24,11 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/** Inserts a zero-width space after dots so Gmail/clients do not auto-link plain domain names in headings or copy. */
+export function noAutoLink(domain: string): string {
+  return escapeHtml(domain).replace(/\./g, '.&#8203;');
+}
+
 /** Allows only http/https URLs in email anchors and escapes attribute characters. */
 export function safeHttpUrl(url: string): string {
   const trimmed = url.trim();
@@ -42,6 +47,7 @@ interface ShellOptions {
   badge?: string;
   preheader: string;
   title: string;
+  titleHtml?: string;
   bodyHtml: string;
   ctaLabel: string;
   ctaUrl: string;
@@ -84,7 +90,7 @@ function renderShell(opts: ShellOptions): string {
     '</td></tr>',
     // Main card body
     '<tr><td style="padding:28px;">',
-    `<h1 style="margin:0 0 14px;font-size:20px;line-height:28px;font-weight:700;color:#0f172a;">${escapeHtml(opts.title)}</h1>`,
+    `<h1 style="margin:0 0 14px;font-size:20px;line-height:28px;font-weight:700;color:#0f172a;">${opts.titleHtml ?? escapeHtml(opts.title)}</h1>`,
     opts.bodyHtml,
     '<div style="margin:24px 0 8px;">',
     `<a href="${ctaHref}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 22px;background-color:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:8px;">${escapeHtml(opts.ctaLabel)}</a>`,
@@ -216,8 +222,8 @@ function outreachSubject(kind: OutreachEmailInput['kind'], site: string, targetD
   return raw.slice(0, 200);
 }
 
-/** Cold Email #1: short, plain-text human opener with zero HTML shell and no portal link by default. */
-export function renderOutreachEmail(input: OutreachEmailInput): RenderedPlainEmail {
+/** Cold Email #1: clean, single-column human HTML + plain text designed for Gmail Primary tab (max 2 text links, no promo cards/buttons, no portal link by default). */
+export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
   const {
     kind,
     site,
@@ -236,9 +242,11 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedPlainEma
   const signer = senderName?.trim() || `Editorial team for ${site}`;
 
   let askParagraph: string;
+  let askHtml: string;
   if (kind === 'exchange') {
     const offered = exchangeUrls.length > 0 ? exchangeUrls.slice(0, 2).join(' or ') : site;
     askParagraph = `Would you be open to a content collaboration where we reference each other's guides? We could link back to ${targetDomain} from ${offered}. Let me know if that sounds useful and what your guidelines are.`;
+    askHtml = `<p style="margin:0 0 14px;">Would you be open to a content collaboration where we reference each other&apos;s guides? We could link back to ${noAutoLink(targetDomain)} from ${escapeHtml(offered)}. Let me know if that sounds useful and what your guidelines are.</p>`;
   } else if (kind === 'free') {
     const topicsLine =
       pitchTopics.length > 0
@@ -246,8 +254,22 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedPlainEma
         : '';
     const sampleLine = sampleUrls.length > 0 ? `Recent sample: ${sampleUrls[0]}\n\n` : '';
     askParagraph = `${topicsLine}${sampleLine}Would you be open to an original guest article for ${targetDomain}, and do you have editorial guidelines?`;
+
+    const topicsHtml =
+      pitchTopics.length > 0
+        ? `<p style="margin:0 0 6px;">A few topic ideas:</p><ol style="margin:0 0 14px;padding-left:20px;">${pitchTopics
+            .slice(0, 3)
+            .map((t) => `<li style="margin:3px 0;">${escapeHtml(t)}</li>`)
+            .join('')}</ol>`
+        : '';
+    const sampleHtml =
+      sampleUrls.length > 0
+        ? `<p style="margin:0 0 14px;">Recent sample: <a href="${safeHttpUrl(sampleUrls[0]!)}" style="color:#1d4ed8;text-decoration:underline;">${escapeHtml(sampleUrls[0]!)}</a></p>`
+        : '';
+    askHtml = `${topicsHtml}${sampleHtml}<p style="margin:0 0 14px;">Would you be open to an original guest article for ${noAutoLink(targetDomain)}, and do you have editorial guidelines?</p>`;
   } else {
     askParagraph = `Do you accept contributed or sponsored articles on ${targetDomain}? If so, could you share your editorial guidelines and rate?`;
+    askHtml = `<p style="margin:0 0 14px;">Do you accept contributed or sponsored articles on ${noAutoLink(targetDomain)}? If so, could you share your editorial guidelines and rate?</p>`;
   }
 
   const lines = [
@@ -263,9 +285,34 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedPlainEma
     `If you'd prefer not to receive emails about ${site}, just reply "no" or opt out: ${unsubUrl}`,
   ];
 
+  const portalHtml = includePortalLink
+    ? `<p style="margin:0 0 14px;">You can also share your rate or terms directly here: <a href="${safeHttpUrl(replyUrl)}" style="color:#1d4ed8;text-decoration:underline;">share rate or terms</a>.</p>`
+    : '';
+
+  const html = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>',
+    `<body style="margin:0;padding:0;background-color:#ffffff;color:#1f2937;font-family:${FONT};">`,
+    '<div style="max-width:600px;margin:0;padding:16px 20px;font-size:15px;line-height:1.6;color:#1f2937;">',
+    '<p style="margin:0 0 14px;">Hi there,</p>',
+    `<p style="margin:0 0 14px;">I&apos;m reaching out from <a href="${safeHttpUrl(targetUrl)}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${escapeHtml(site)}</a> &mdash; came across ${noAutoLink(targetDomain)} while reading up on our space.</p>`,
+    askHtml,
+    portalHtml,
+    '<div style="margin-top:20px;padding-top:12px;border-top:1px solid #e5e7eb;">',
+    `<p style="margin:0;font-weight:600;color:#111827;">${escapeHtml(signer)}</p>`,
+    `<p style="margin:2px 0 0;font-size:13px;color:#6b7280;">Partnerships &middot; ${noAutoLink(site)}</p>`,
+    '</div>',
+    `<p style="margin:16px 0 0;font-size:12px;line-height:1.5;color:#6b7280;">If you&apos;d prefer not to receive emails about ${noAutoLink(site)}, just reply &ldquo;no&rdquo; or <a href="${safeHttpUrl(unsubUrl)}" style="color:#6b7280;text-decoration:underline;">opt out here</a>.</p>`,
+    '</div>',
+    '</body>',
+    '</html>',
+  ].join('');
+
   return {
     subject,
     text: lines.join('\n'),
+    html,
   };
 }
 
@@ -296,10 +343,14 @@ export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmai
   const isPaid = kind === 'paid';
   const badge = isPaid ? 'Escrow Deal Portal' : kind === 'exchange' ? 'Collaboration Portal' : 'Editorial Portal';
   const title = isPaid ? `Confirm your quote for ${site}` : `Confirm collaboration with ${site}`;
+  const titleHtml = isPaid ? `Confirm your quote for ${noAutoLink(site)}` : `Confirm collaboration with ${noAutoLink(site)}`;
 
   const escrowLine = isPaid
     ? `We handle placements through ${platformName} Escrow (operated by Appic Softwares) so ${site} locks funds upfront before you publish. No bank or payment details are requested until escrow is funded.`
     : `We coordinate briefs and live verification through ${platformName} so everything stays clear for both sides.`;
+  const escrowHtml = isPaid
+    ? `We handle placements through ${escapeHtml(platformName)} Escrow (operated by Appic Softwares) so ${noAutoLink(site)} locks funds upfront before you publish. No bank or payment details are requested until escrow is funded.`
+    : `We coordinate briefs and live verification through ${escapeHtml(platformName)} so everything stays clear for both sides.`;
 
   const extraLines: string[] = [];
   if (kind === 'exchange' && exchangeUrls.length > 0) {
@@ -321,7 +372,9 @@ export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmai
     '',
     escrowLine,
     '',
-    `Reference page on ${site}: ${targetUrl}`,
+    `Your site (Publisher): ${targetDomain}`,
+    `Client website: ${site}`,
+    `Page to link: ${targetUrl}`,
     ...(extraLines.length > 0 ? ['', ...extraLines] : []),
     '',
     `Submit your quote or confirm terms here (no account needed): ${replyUrl}`,
@@ -335,8 +388,9 @@ export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmai
   ].join('\n');
 
   const detailRows: string[] = [
-    detailRow('Client website', `<strong>${escapeHtml(site)}</strong>`),
-    detailRow('Reference page', `<a href="${safeHttpUrl(targetUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;word-break:break-all;text-decoration:underline;">${escapeHtml(targetUrl)}</a>`),
+    detailRow('Your site (Publisher)', `<strong>${noAutoLink(targetDomain)}</strong>`),
+    detailRow('Client website', `<strong>${noAutoLink(site)}</strong>`),
+    detailRow('Page to link', `<a href="${safeHttpUrl(targetUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;word-break:break-all;text-decoration:underline;">${escapeHtml(targetUrl)}</a>`),
   ];
 
   if (kind === 'exchange' && exchangeUrls.length > 0) {
@@ -363,8 +417,8 @@ export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmai
 
   const bodyHtml = [
     '<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Hi there,</p>',
-    `<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Thanks for replying about <strong>${escapeHtml(targetDomain)}</strong>.</p>`,
-    `<p style="margin:0 0 18px;font-size:14px;line-height:22px;color:#334155;">${escapeHtml(escrowLine)}</p>`,
+    `<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Thanks for replying about <strong>${noAutoLink(targetDomain)}</strong>.</p>`,
+    `<p style="margin:0 0 18px;font-size:14px;line-height:22px;color:#334155;">${escrowHtml}</p>`,
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">',
     `<tr><td style="padding:14px 16px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${detailRows.join('')}</table></td></tr>`,
     '</table>',
@@ -387,6 +441,7 @@ export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmai
       badge,
       preheader: `${title} via ${platformName} Escrow.`,
       title,
+      titleHtml,
       bodyHtml,
       ctaLabel: isPaid ? 'Open Deal & Escrow Portal →' : 'Confirm Collaboration Terms →',
       ctaUrl: replyUrl,

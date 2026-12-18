@@ -21,7 +21,7 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
   };
   const sentMail = (w: Awaited<ReturnType<typeof world>>) => w.h.mail.sent;
 
-  it('placing an order sends plain-text human Email #1 with real senderName, reply-to, opt-out, and no portal link', async () => {
+  it('placing an order sends lightweight Email #1 with real senderName, reply-to, opt-out, and no portal link', async () => {
     const w = await world();
     const before = sentMail(w).length;
     const id = await place(w);
@@ -36,7 +36,9 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     expect(m.text).toContain('Asha Rao');
     expect(m.text).toMatch(/opt out/i);
     expect(m.text).not.toContain(`/p/${id}/`);
-    expect(m.html).toBeUndefined();
+    expect(m.html).toContain('Asha Rao');
+    expect(m.html).not.toContain('<table');
+    expect(m.html).not.toContain(`/p/${id}/`);
     expect(m.headers['List-Unsubscribe']).toContain(`/api/outreach/unsubscribe/${id}/`);
     expect(m.headers['List-Unsubscribe-Post']).toBeUndefined();
     expect((await w.r.user.get(`/api/orders/${id}`)).json()).toMatchObject({ order: { status: 'contacted' } });

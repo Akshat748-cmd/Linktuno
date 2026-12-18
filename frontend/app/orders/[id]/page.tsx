@@ -116,7 +116,7 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   const payDirect = Boolean(wallet?.perOrderCheckout && order.kind === 'paid' && order.total !== null && wallet.available < order.total);
   const short = Boolean(!payDirect && wallet && order.total !== null && wallet.available < order.total);
   return (
-    <div className="col wide">
+    <div className="col wide" style={{ paddingTop: 24 }}>
       <Link href="/orders" className="back-link">← Orders</Link>
       <h1 className="res-title">{order.domain}</h1>
       <p className="res-sub"><span className={`chip ${st.tone} status-chip`}>{st.text}</span></p>
