@@ -85,6 +85,8 @@ export default function OperatorPage() {
   const [orders, setOrders] = useState<OrderView[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [msgs, setMsgs] = useState<OrderMessageView[]>([]);
+  const [replyUrl, setReplyUrl] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const [note, setNote] = useState<{ tone: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [denied, setDenied] = useState(false);
@@ -108,10 +110,24 @@ export default function OperatorPage() {
     setValue('');
     setNote(null);
     setMsgs([]);
+    setReplyUrl(null);
+    setCopiedId(null);
     try {
-      setMsgs((await opMessages(id)).messages);
+      const r = await opMessages(id);
+      setMsgs(r.messages);
+      setReplyUrl(r.replyUrl ?? null);
     } catch {
       /* thread is optional */
+    }
+  }
+  async function copyPortalLink(id: string) {
+    if (!replyUrl || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(replyUrl);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2000);
+    } catch {
+      setNote({ tone: 'info', text: `Portal link: ${replyUrl}` });
     }
   }
   async function run(id: string, action: Parameters<typeof opAction>[1], body?: unknown) {
@@ -201,7 +217,16 @@ export default function OperatorPage() {
             {open === o.id && (
               <div style={{ padding: '10px 4px' }}>
                 {msgs.map((m, i) => <div key={i} className={`msg ${m.direction}`}><strong>{m.direction === 'in' ? `Reply from ${m.from ?? 'publisher'}` : 'We sent'}:</strong> {m.subject}{'\n\n'}{m.body}</div>)}
-                {(o.status === 'matched') && <div className="inline-form"><button className="btn" onClick={() => void run(o.id, 'contacted')}>Mark contacted</button></div>}
+                {(o.status === 'matched') && (
+                  <div className="inline-form">
+                    <button className="btn" onClick={() => void run(o.id, 'contacted')}>Mark contacted</button>
+                    {replyUrl && (
+                      <button type="button" className="btn btn-ghost" onClick={() => void copyPortalLink(o.id)}>
+                        {copiedId === o.id ? 'Copied!' : 'Copy portal link'}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {(o.status === 'contacted') && (
                   <div className="inline-form">
                     <input
@@ -215,6 +240,11 @@ export default function OperatorPage() {
                     <button className="btn" disabled={sendingDealLink === o.id} onClick={() => void sendDealLink(o.id)}>
                       {sendingDealLink === o.id ? 'Sending…' : 'Send deal portal link (Email #2)'}
                     </button>
+                    {replyUrl && (
+                      <button type="button" className="btn btn-ghost" onClick={() => void copyPortalLink(o.id)}>
+                        {copiedId === o.id ? 'Copied!' : 'Copy portal link'}
+                      </button>
+                    )}
                     <button className="btn btn-ghost" onClick={() => void run(o.id, 'decline')}>Publisher declined</button>
                   </div>
                 )}
@@ -222,6 +252,11 @@ export default function OperatorPage() {
                   <div className="inline-form">
                     <input aria-label="URL of the published page" placeholder="https://publisher.com/the-post" value={value} onChange={(e) => setValue(e.target.value)} />
                     <button className="btn btn-primary" disabled={!value} onClick={() => void run(o.id, 'published', { liveUrl: value })}>Mark published</button>
+                    {replyUrl && (
+                      <button type="button" className="btn btn-ghost" onClick={() => void copyPortalLink(o.id)}>
+                        {copiedId === o.id ? 'Copied!' : 'Copy portal link'}
+                      </button>
+                    )}
                   </div>
                 )}
                 {(o.status === 'published') && <div className="inline-form"><button className="btn btn-primary" onClick={() => void run(o.id, 'verify')}>Check link and release payment</button></div>}

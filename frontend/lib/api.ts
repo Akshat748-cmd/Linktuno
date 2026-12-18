@@ -280,7 +280,7 @@ export const submitPublisherReplyCard = (orderId: string, sig: string, body: unk
   request<{ ok: true; order: OrderView }>(`/api/outreach/reply/${encodeURIComponent(orderId)}/${encodeURIComponent(sig)}`, json(body));
 
 export const opListOrders = (status?: OrderStatus) => request<{ orders: OrderView[] }>(`/api/operator/orders${status ? `?status=${status}` : ''}`);
-export const opMessages = (id: string) => request<{ messages: OrderMessageView[] }>(`/api/operator/orders/${id}/messages`);
+export const opMessages = (id: string) => request<{ messages: OrderMessageView[]; replyUrl?: string }>(`/api/operator/orders/${id}/messages`);
 export const opAction = (id: string, action: 'contacted' | 'quote' | 'published' | 'verify' | 'decline' | 'refund', body: unknown = {}) =>
   request<{ order: OrderView }>(`/api/operator/orders/${id}/${action}`, json(body));
 

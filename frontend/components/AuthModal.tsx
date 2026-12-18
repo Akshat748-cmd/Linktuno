@@ -99,6 +99,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const handleSuccess = useCallback((nextUser: UserView) => {
     setUser(nextUser);
     setTab(null);
+    void getMe()
+      .then((res) => {
+        if (res.user) setUser(res.user);
+      })
+      .catch(() => undefined);
   }, []);
 
   const value = useMemo(

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Auth } from '../auth/create-auth';
 import type { Config } from '../config';
 import { OrderError } from '../orders/order-service';
-import { orderIdFromAddress, replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
+import { orderIdFromAddress, replySig, replySigValid, unsubscribeSigValid, type OutreachService } from '../orders/outreach';
 import { PayoutDetailsInput, PayoutError, type PayoutService } from '../payouts/service';
 import { toOrderView } from './marketplace';
 import { resolveSessionUser } from './auth';
@@ -155,7 +155,8 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     if (!u.emailVerified || !config.OPERATOR_EMAILS.includes(u.email.toLowerCase())) return reply.code(403).send(err('FORBIDDEN', 'Operator access only.'));
     const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
-    return { messages: await outreach.messages(id.data, true) };
+    const replyUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/p/${id.data}/${replySig(config.HASH_SECRET, id.data)}`;
+    return { messages: await outreach.messages(id.data, true), replyUrl };
   });
 
   // Operator sends Email #2 (signed deal/escrow portal link) once a publisher replies positively.

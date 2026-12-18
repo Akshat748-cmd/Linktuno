@@ -52,6 +52,7 @@ export interface UserView {
   id: string;
   email: string;
   emailVerified: boolean;
+  isOperator?: boolean;
 }
 
 export interface AuthResponse {

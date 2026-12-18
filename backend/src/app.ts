@@ -246,15 +246,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       onOrderApproved: async (o) => {
         await outreach.sendApprovedNotice(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'approved publisher notice failed'));
       },
-      onOrderRefunded: paymentService
-        ? async (o) => {
-            try {
-              await paymentService.refundOrderPayment(o.id, `Order ${o.status}`);
-            } catch (e) {
-              app.log.error({ err: e, orderId: o.id }, 'order refund-to-source failed');
-            }
+      onOrderCompleted: async (o) => {
+        await outreach.notifyBuyerOrderCompleted(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'buyer completion alert failed'));
+      },
+      onOrderRefunded: async (o) => {
+        if (paymentService) {
+          try {
+            await paymentService.refundOrderPayment(o.id, `Order ${o.status}`);
+          } catch (e) {
+            app.log.error({ err: e, orderId: o.id }, 'order refund-to-source failed');
           }
-        : undefined,
+        }
+        if (o.status === 'failed_verification' || o.status === 'refunded') {
+          await outreach.notifyBuyerOrderRefunded(o).catch((e) => app.log.error({ err: e, orderId: o.id }, 'buyer refund alert failed'));
+        }
+      },
     });
     const payouts = new PayoutService(pool, ledger, createCipher(config), config.PAYOUT_COOLING_DAYS);
     registerOutreachRoutes(app, { auth, config, outreach, payouts });

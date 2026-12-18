@@ -6,7 +6,7 @@ import type { Pool } from 'pg';
 import type { AccountStore } from '../account-store';
 import type { CampaignStore } from '../campaign-store';
 import type { Config } from '../config';
-import { renderDealPortalEmail, renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail } from '../infra/email-templates';
+import { renderDealPortalEmail, renderOrderApprovedEmail, renderOrderCompletedEmail, renderOrderRefundedEmail, renderOutreachEmail, renderQuoteReadyEmail } from '../infra/email-templates';
 import type { Mailer } from '../infra/mailer';
 import type { AnalysisStore } from '../store';
 import { OrderError, type Order, type OrderService } from './order-service';
@@ -289,13 +289,17 @@ export class OutreachService {
     return { sent: true, messageId, replyUrl };
   }
 
+  private async buyerEmailOf(userId: string): Promise<string | null> {
+    const r = await this.d.pool.query<{ email: string }>('select email from users where id = $1', [userId]);
+    return r.rows[0]?.email ?? null;
+  }
+
   /** Sends a transactional email to the buyer as soon as a quote is recorded. */
   async notifyBuyerQuoteReady(order: Order, note?: string | null): Promise<{ sent: boolean }> {
-    const { pool, mailer, config } = this.d;
+    const { mailer, config } = this.d;
     if (!mailer || order.status !== 'quoted') return { sent: false };
     try {
-      const r = await pool.query<{ email: string }>('select email from users where id = $1', [order.userId]);
-      const buyerEmail = r.rows[0]?.email;
+      const buyerEmail = await this.buyerEmailOf(order.userId);
       if (!buyerEmail) return { sent: false };
       const orderUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/orders/${order.id}`;
       const rendered = renderQuoteReadyEmail({
@@ -314,6 +318,65 @@ export class OutreachService {
       return { sent: true };
     } catch (e) {
       this.d.log.error({ err: e, orderId: order.id }, 'buyer quote notification failed');
+      return { sent: false };
+    }
+  }
+
+  /** Sends a transactional email to the buyer when the live link passes verification (`released`). */
+  async notifyBuyerOrderCompleted(order: Order): Promise<{ sent: boolean }> {
+    const { mailer, config } = this.d;
+    if (!mailer || order.status !== 'released') return { sent: false };
+    try {
+      const buyerEmail = await this.buyerEmailOf(order.userId);
+      if (!buyerEmail) return { sent: false };
+      const orderUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/orders/${order.id}`;
+      const rendered = renderOrderCompletedEmail({
+        appName: config.PLATFORM_NAME,
+        publisherDomain: order.domain,
+        kind: order.kind,
+        currency: order.currency,
+        totalMinor: order.total,
+        liveUrl: order.liveUrl,
+        targetUrl: order.targetUrl,
+        orderUrl,
+        supportEmail: config.SUPPORT_EMAIL,
+      });
+      await mailer.send({ to: buyerEmail, subject: rendered.subject, text: rendered.text, html: rendered.html });
+      return { sent: true };
+    } catch (e) {
+      this.d.log.error({ err: e, orderId: order.id }, 'buyer completion notification failed');
+      return { sent: false };
+    }
+  }
+
+  /** Sends a transactional email to the buyer when an order fails verification or is refunded. */
+  async notifyBuyerOrderRefunded(order: Order, reason?: string): Promise<{ sent: boolean }> {
+    const { mailer, config } = this.d;
+    if (!mailer || !['failed_verification', 'refunded', 'cancelled'].includes(order.status)) return { sent: false };
+    try {
+      const buyerEmail = await this.buyerEmailOf(order.userId);
+      if (!buyerEmail) return { sent: false };
+      const orderUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/orders/${order.id}`;
+      const defaultReason =
+        order.status === 'failed_verification'
+          ? 'live link check could not verify your link'
+          : order.status === 'cancelled'
+            ? 'order cancelled'
+            : 'order refunded';
+      const rendered = renderOrderRefundedEmail({
+        appName: config.PLATFORM_NAME,
+        publisherDomain: order.domain,
+        kind: order.kind,
+        currency: order.currency,
+        totalMinor: order.total,
+        reason: reason ?? defaultReason,
+        orderUrl,
+        supportEmail: config.SUPPORT_EMAIL,
+      });
+      await mailer.send({ to: buyerEmail, subject: rendered.subject, text: rendered.text, html: rendered.html });
+      return { sent: true };
+    } catch (e) {
+      this.d.log.error({ err: e, orderId: order.id }, 'buyer refund notification failed');
       return { sent: false };
     }
   }

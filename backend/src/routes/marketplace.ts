@@ -32,6 +32,8 @@ export interface MarketplaceRouteDeps {
   onOrderQuoted?: (order: Order) => void | Promise<void>;
   /** Called when a buyer approves & locks escrow (`held`), so the publisher receives the 2nd escrow-funded email. */
   onOrderApproved?: (order: Order) => void | Promise<void>;
+  /** Called when a live link passes verification (`released`), so the buyer receives a completion email. */
+  onOrderCompleted?: (order: Order) => void | Promise<void>;
 }
 
 const err = (code: string, message: string): ApiErrorBody => ({ error: { code, message } });
@@ -347,6 +349,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
       const o = await orders.verifyAndRelease(id, linkChecker, {
         requirePublisherDomain: config.NODE_ENV === 'production' && config.FETCH_FIXTURES !== 'true',
       });
+      if (o.status === 'released') await deps.onOrderCompleted?.(o);
       if (o.status === 'failed_verification') await deps.onOrderRefunded?.(o);
       return o;
     }),

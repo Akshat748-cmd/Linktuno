@@ -9,6 +9,119 @@ import { money, STATUS_LABEL } from '../../../lib/orders-ui';
 
 const CANCELLABLE = ['matched', 'contacted', 'quoted', 'held', 'published'];
 
+const ORDER_STEPS = [
+  '1. Requested',
+  '2. Publisher quote',
+  '3. Payment & escrow',
+  '4. Publishing',
+  '5. Live & verified',
+] as const;
+
+function orderProgress(status: OrderView['status'], kind: OrderView['kind'], payDirect: boolean): {
+  activeIdx: number;
+  doneCount: number;
+  closedTone: 'ok' | 'err' | null;
+  nextTitle: string;
+  nextBody: string;
+} {
+  switch (status) {
+    case 'matched':
+      return {
+        activeIdx: 0,
+        doneCount: 0,
+        closedTone: null,
+        nextTitle: 'Preparing outreach to the site owner',
+        nextBody: 'Nothing for you to do right now — once our outreach reaches the publisher, you will receive an email as soon as they quote a price.',
+      };
+    case 'contacted':
+      return {
+        activeIdx: 1,
+        doneCount: 1,
+        closedTone: null,
+        nextTitle: 'Waiting for the site owner to respond',
+        nextBody: 'We contacted this site on your behalf. As soon as they send their price or accept your offer, we will email you to approve.',
+      };
+    case 'quoted':
+      return {
+        activeIdx: 2,
+        doneCount: 2,
+        closedTone: null,
+        nextTitle: kind === 'paid' ? 'Your turn: approve this quote to lock escrow' : 'Your turn: confirm collaboration',
+        nextBody: kind === 'paid'
+          ? (payDirect
+              ? 'Click Approve & Pay with PayPal below. Funds stay protected in escrow and refund automatically if the link fails verification.'
+              : 'Click Approve and hold below. Funds are only reserved until our check confirms your link is live.')
+          : 'Click Confirm collaboration below so the publisher can proceed and submit the live URL.',
+      };
+    case 'approved':
+    case 'held':
+      return {
+        activeIdx: 3,
+        doneCount: 3,
+        closedTone: null,
+        nextTitle: 'Waiting for the publisher to publish your article',
+        nextBody: 'Payment is locked in escrow and the publisher has your brief and link details. Add or update your brief below anytime before publication.',
+      };
+    case 'published':
+    case 'verified':
+      return {
+        activeIdx: 4,
+        doneCount: 4,
+        closedTone: null,
+        nextTitle: 'Verifying your live link',
+        nextBody: 'The publisher submitted the live article URL and we are verifying that your link is live and indexable.',
+      };
+    case 'released':
+      return {
+        activeIdx: 5,
+        doneCount: 5,
+        closedTone: 'ok',
+        nextTitle: 'Order complete — your link is live and verified',
+        nextBody: 'Your placement passed automated link verification and payout has been released to the publisher.',
+      };
+    case 'failed_verification':
+      return {
+        activeIdx: 4,
+        doneCount: 3,
+        closedTone: 'err',
+        nextTitle: 'Link check failed — escrow refunded',
+        nextBody: 'The submitted page did not pass our live link check, so any held amount is refunded back to your PayPal / wallet.',
+      };
+    case 'declined':
+      return {
+        activeIdx: 1,
+        doneCount: 1,
+        closedTone: 'err',
+        nextTitle: 'Publisher declined this request',
+        nextBody: 'The site owner passed on this placement. You were not charged — try another site from your analysis.',
+      };
+    case 'expired':
+      return {
+        activeIdx: 1,
+        doneCount: 1,
+        closedTone: 'err',
+        nextTitle: 'Request expired',
+        nextBody: 'No response arrived before the window closed, and any held funds were released back to you.',
+      };
+    case 'cancelled':
+      return {
+        activeIdx: 0,
+        doneCount: 0,
+        closedTone: 'err',
+        nextTitle: 'Order cancelled',
+        nextBody: 'This request was cancelled. Any held PayPal payment is refunded automatically.',
+      };
+    case 'refunded':
+      return {
+        activeIdx: 4,
+        doneCount: 3,
+        closedTone: 'err',
+        nextTitle: 'Order refunded',
+        nextBody: 'This placement was refunded back to your PayPal / wallet.',
+      };
+  }
+}
+
 export default function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user, loading, open } = useAuth();
@@ -115,6 +228,7 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
   const st = STATUS_LABEL[order.status];
   const payDirect = Boolean(wallet?.perOrderCheckout && order.kind === 'paid' && order.total !== null && wallet.available < order.total);
   const short = Boolean(!payDirect && wallet && order.total !== null && wallet.available < order.total);
+  const progress = orderProgress(order.status, order.kind, payDirect);
   return (
     <div className="col wide" style={{ paddingTop: 24 }}>
       <Link href="/orders" className="back-link">← Orders</Link>
@@ -124,6 +238,29 @@ export default function OrderPage({ params }: { params: Promise<{ id: string }> 
       {captureState === 'capturing' && <p className="hint">Confirming your PayPal payment and locking escrow…</p>}
       {captureState === 'done' && <p className="hint">Payment confirmed and held in escrow.</p>}
       {cancelBanner && <p className="hint">PayPal checkout was cancelled. No funds were charged.</p>}
+
+      <section className="card glass" aria-label="Order progress">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+          {ORDER_STEPS.map((label, idx) => {
+            const done = idx < progress.doneCount;
+            const current = !progress.closedTone && idx === progress.activeIdx;
+            const failedHere = progress.closedTone === 'err' && idx === progress.activeIdx;
+            const cls = done ? 'chip ok' : current ? 'chip accent' : 'chip';
+            return (
+              <span
+                key={label}
+                className={cls}
+                style={failedHere ? { background: '#fef2f2', borderColor: '#fecaca', color: '#991b1b' } : undefined}
+              >
+                {done ? '✓ ' : ''}
+                {label}
+              </span>
+            );
+          })}
+        </div>
+        <strong style={{ display: 'block', marginBottom: 4 }}>{progress.nextTitle}</strong>
+        <p className="sub" style={{ margin: 0 }}>{progress.nextBody}</p>
+      </section>
 
       {order.status === 'quoted' && order.total !== null && (
         <section className="card glass">

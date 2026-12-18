@@ -4,6 +4,8 @@ import {
   escapeHtml,
   renderDealPortalEmail,
   renderOrderApprovedEmail,
+  renderOrderCompletedEmail,
+  renderOrderRefundedEmail,
   renderOutreachEmail,
   renderQuoteReadyEmail,
   renderResetPasswordEmail,
@@ -188,5 +190,41 @@ describe('email templates', () => {
     expect(out.html).toContain('Include architecture benchmarks.');
     expect(out.html).toContain('href="https://link.appicsoftwares.in/p/ord-1/sig"');
     expect(out.text).toContain('https://abccompany.com/cloud');
+  });
+
+  it('renderOrderCompletedEmail and renderOrderRefundedEmail format live URL and refund details cleanly', () => {
+    const completed = renderOrderCompletedEmail({
+      appName: 'Linktuno',
+      publisherDomain: 'pubblog.com',
+      kind: 'paid',
+      currency: 'USD',
+      totalMinor: 1_500,
+      liveUrl: 'https://pubblog.com/cloud-guide',
+      targetUrl: 'https://abccompany.com/cloud',
+      orderUrl: 'https://link.appicsoftwares.in/orders/ord-1',
+      supportEmail: 'linktuno.app@gmail.com',
+    });
+    expect(completed.subject).toBe('Your link on pubblog.com is live!');
+    expect(completed.html).toContain('Order Complete');
+    expect(completed.html).toContain('pubblog.&#8203;com');
+    expect(completed.html).toContain('https://pubblog.com/cloud-guide');
+    expect(completed.html).toContain('$15.00');
+    expect(completed.text).toContain('https://link.appicsoftwares.in/orders/ord-1');
+
+    const refunded = renderOrderRefundedEmail({
+      appName: 'Linktuno',
+      publisherDomain: 'pubblog.com',
+      kind: 'paid',
+      currency: 'USD',
+      totalMinor: 1_500,
+      reason: 'live link check could not verify your link',
+      orderUrl: 'https://link.appicsoftwares.in/orders/ord-1',
+      supportEmail: 'linktuno.app@gmail.com',
+    });
+    expect(refunded.subject).toBe('Order refunded for pubblog.com');
+    expect(refunded.html).toContain('Order Refunded');
+    expect(refunded.html).toContain('$15.00');
+    expect(refunded.html).toContain('live link check could not verify your link');
+    expect(refunded.text).toContain('automatically refunded');
   });
 });

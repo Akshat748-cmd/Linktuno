@@ -14,9 +14,9 @@ export default function Home() {
       </p>
       <UrlComposer />
       <div className="trust">
-        <span className="chip"><span className="dot" />Niche-matched targets</span>
-        <span className="chip"><span className="dot" />Verified contact signals</span>
-        <span className="chip"><span className="dot" />One-click unsubscribe built in</span>
+        <span className="chip"><span className="dot" />1. Pick niche blogs</span>
+        <span className="chip"><span className="dot" />2. Approve publisher quote</span>
+        <span className="chip"><span className="dot" />3. Pay via PayPal escrow</span>
       </div>
     </section>
   );

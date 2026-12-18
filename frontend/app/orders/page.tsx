@@ -109,8 +109,12 @@ export default function OrdersPage() {
         <h2>{wallet?.perOrderCheckout && wallet.available === 0 && wallet.held === 0 && !wallet.demoTopUp ? 'Payments' : 'Wallet'}</h2>
         {wallet ? (
           wallet.perOrderCheckout && wallet.available === 0 && wallet.held === 0 && !wallet.demoTopUp ? (
-            <p className="sub">
+            <p className="sub" style={{ marginBottom: 0 }}>
               You pay per order once a publisher quotes a price — no wallet top-up needed. Cancelled or unverified orders refund automatically back to your PayPal / card.
+              <br />
+              <span className="muted" style={{ fontSize: 13 }}>
+                How it works: 1. We request quotes → 2. You approve &amp; pay via PayPal escrow → 3. Publisher submits live URL → 4. Link verified or auto-refunded.
+              </span>
             </p>
           ) : (
             <>

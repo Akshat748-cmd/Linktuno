@@ -6,7 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { resendVerification } from '../lib/api';
 import { useAuth } from './AuthModal';
 import { Footer } from './Footer';
-import { Grid, LinkIcon, Menu, Plus, Receipt } from './Icons';
+import { Grid, LinkIcon, Lock, Menu, Plus, Receipt } from './Icons';
 import { Nav } from './Nav';
 
 const LINKS = [
@@ -50,6 +50,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Icon width={18} height={18} /> {label}
             </Link>
           ))}
+          {user.isOperator && (
+            <Link href="/operator" className={`side-link${pathname.startsWith('/operator') ? ' active' : ''}`}>
+              <Lock width={18} height={18} /> Operator
+            </Link>
+          )}
         </nav>
         <div className="side-foot">
           {!user.emailVerified && (

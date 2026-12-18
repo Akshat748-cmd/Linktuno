@@ -28,8 +28,9 @@ export async function resolveSessionUser(req: FastifyRequest, auth: Auth): Promi
   return { id: session.user.id, email: session.user.email, emailVerified: Boolean(session.user.emailVerified) };
 }
 
-export function toUserView(u: SessionUser): UserView {
-  return { id: u.id, email: u.email, emailVerified: u.emailVerified };
+export function toUserView(u: SessionUser, operatorEmails?: readonly string[]): UserView {
+  const isOperator = Boolean(u.emailVerified && operatorEmails?.includes(u.email.toLowerCase()));
+  return { id: u.id, email: u.email, emailVerified: u.emailVerified, ...(isOperator ? { isOperator: true } : {}) };
 }
 
 function err(code: string, message: string): ApiErrorBody {
@@ -72,7 +73,7 @@ export function registerAuthRoutes(app: FastifyInstance, { auth, config, limiter
   app.get('/api/auth/me', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     const user = await resolveSessionUser(req, auth);
-    const res: SessionResponse = { user: user ? toUserView(user) : null };
+    const res: SessionResponse = { user: user ? toUserView(user, config.OPERATOR_EMAILS) : null };
     return res;
   });
 

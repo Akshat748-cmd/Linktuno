@@ -330,6 +330,29 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
       liveUrl: 'https://pub.example/post-live',
     });
 
+    // Operator messages returns replyUrl and verified operator gets isOperator=true in /api/auth/me (run before world() recreates the DB)
+    await w.h.verifyEmail(w.ops!, 'ops@example.com');
+    expect((await w.ops!.get('/api/auth/me')).json()).toMatchObject({ user: { email: 'ops@example.com', isOperator: true } });
+    expect((await w.r.user.get('/api/auth/me')).json().user.isOperator).toBeUndefined();
+    const msgsRes = (await w.ops!.get(`/api/operator/orders/${oid}/messages`)).json() as { replyUrl?: string };
+    expect(msgsRes.replyUrl).toContain(`/p/${oid}/`);
+
+    // Failed verification automatically emails buyer about the refund
+    const wFail = await world({ WALLET_DEMO_TOPUP: 'true', PAYMENT_PROVIDER: 'none' });
+    await wFail.h.verifyEmail(wFail.ops!, 'ops@example.com');
+    const oid2 = await place(wFail);
+    const sig2 = replySig(wFail.h.config.HASH_SECRET, oid2);
+    const pub2 = wFail.h.newClient();
+    await pub2.post(`/api/outreach/reply/${oid2}/${sig2}`, { action: 'quote', priceMinor: 100_000 });
+    await wFail.r.user.post('/api/wallet/top-up', { amount: 200_000 });
+    await wFail.r.user.post(`/api/orders/${oid2}/approve`, {});
+    await pub2.post(`/api/outreach/reply/${oid2}/${sig2}`, { action: 'mark_published', liveUrl: 'https://pub.example/missing-link' });
+    const beforeFailVerify = wFail.h.mailer.outbox.length;
+    const vFail = await wFail.ops!.post(`/api/operator/orders/${oid2}/verify`, {});
+    expect(vFail.json()).toMatchObject({ order: { status: 'failed_verification' } });
+    const failBuyerMails = wFail.h.mailer.outbox.slice(beforeFailVerify);
+    expect(failBuyerMails.some((m) => m.to === wFail.r.email && m.subject.includes('Order refunded'))).toBe(true);
+
     // When ALLOW_CUSTOM_OUTREACH_EMAIL=false, customEmails is ignored & does not deliver to arbitrary email
     const restricted = await world({ ALLOW_CUSTOM_OUTREACH_EMAIL: 'false' });
     const restrictedPlace = await restricted.r.user.post('/api/orders', {

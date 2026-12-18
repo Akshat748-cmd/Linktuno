@@ -741,3 +741,134 @@ export function renderOrderApprovedEmail(input: {
     }),
   };
 }
+
+/** Transactional buyer notification sent automatically when the live link passes verification (`released`). */
+export function renderOrderCompletedEmail(input: {
+  appName: string;
+  publisherDomain: string;
+  kind: 'paid' | 'exchange' | 'free';
+  currency: LedgerCurrency;
+  totalMinor: number | null;
+  liveUrl: string | null;
+  targetUrl: string | null;
+  orderUrl: string;
+  supportEmail?: string | undefined;
+}): RenderedEmail {
+  const paidText = input.kind === 'paid' && input.totalMinor !== null && input.totalMinor > 0
+    ? formatPrice(input.totalMinor, input.currency)
+    : null;
+  const subject = `Your link on ${input.publisherDomain} is live!`;
+
+  const text = [
+    `Good news — your placement on ${input.publisherDomain} has been verified and is now complete.`,
+    '',
+    ...(input.liveUrl ? [`Published at: ${input.liveUrl}`] : []),
+    ...(input.targetUrl ? [`Target link: ${input.targetUrl}`] : []),
+    ...(paidText ? [`Total paid: ${paidText}`] : []),
+    '',
+    `View completed order: ${input.orderUrl}`,
+  ].join('\n');
+
+  const details: string[] = [
+    detailRow('Publisher site', `<strong>${noAutoLink(input.publisherDomain)}</strong>`),
+    ...(input.liveUrl
+      ? [detailRow('Published at', `<a href="${safeHttpUrl(input.liveUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;word-break:break-all;text-decoration:underline;">${escapeHtml(input.liveUrl)}</a>`)]
+      : []),
+    ...(input.targetUrl
+      ? [detailRow('Linked page', `<a href="${safeHttpUrl(input.targetUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;word-break:break-all;text-decoration:underline;">${escapeHtml(input.targetUrl)}</a>`)]
+      : []),
+    ...(paidText ? [detailRow('Amount paid', `<strong>${escapeHtml(paidText)}</strong>`)] : []),
+  ];
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;">Our automated check confirmed that your link is live on <strong>${noAutoLink(input.publisherDomain)}</strong>, and the order is now complete.</p>`,
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">',
+    `<tr><td style="padding:14px 16px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${details.join('')}</table></td></tr>`,
+    '</table>',
+  ].join('');
+
+  const supportHtml = input.supportEmail
+    ? `Questions? Write to <a href="mailto:${escapeHtml(input.supportEmail)}" style="color:#475569;text-decoration:underline;">${escapeHtml(input.supportEmail)}</a>.`
+    : '';
+
+  return {
+    subject,
+    text,
+    html: renderShell({
+      brandName: input.appName,
+      badge: 'Order Complete',
+      preheader: subject,
+      title: `Your link on ${input.publisherDomain} is live`,
+      titleHtml: `Your link on ${noAutoLink(input.publisherDomain)} is live`,
+      bodyHtml,
+      ctaLabel: 'View completed order',
+      ctaUrl: input.orderUrl,
+      ctaHint: 'Thank you for using Linktuno.',
+      footerHtml: supportHtml ? `<p style="margin:0;">${supportHtml}</p>` : `<p style="margin:0;">${escapeHtml(input.appName)}</p>`,
+    }),
+  };
+}
+
+/** Transactional buyer notification sent automatically when an order fails verification or is refunded/cancelled. */
+export function renderOrderRefundedEmail(input: {
+  appName: string;
+  publisherDomain: string;
+  kind: 'paid' | 'exchange' | 'free';
+  currency: LedgerCurrency;
+  totalMinor: number | null;
+  reason: string;
+  orderUrl: string;
+  supportEmail?: string | undefined;
+}): RenderedEmail {
+  const refundText = input.kind === 'paid' && input.totalMinor !== null && input.totalMinor > 0
+    ? formatPrice(input.totalMinor, input.currency)
+    : null;
+  const subject = `Order refunded for ${input.publisherDomain}`;
+
+  const refundLine = refundText
+    ? `${refundText} is automatically refunded back to your PayPal / card or wallet balance.`
+    : 'No payment was charged for this order.';
+
+  const text = [
+    `Your order with ${input.publisherDomain} has been closed (${input.reason}).`,
+    '',
+    refundLine,
+    '',
+    `View order details: ${input.orderUrl}`,
+  ].join('\n');
+
+  const details: string[] = [
+    detailRow('Publisher site', `<strong>${noAutoLink(input.publisherDomain)}</strong>`),
+    detailRow('Reason', escapeHtml(input.reason)),
+    ...(refundText ? [detailRow('Refund amount', `<strong>${escapeHtml(refundText)}</strong>`)] : []),
+  ];
+
+  const bodyHtml = [
+    `<p style="margin:0 0 14px;font-size:15px;line-height:23px;color:#334155;">Your order with <strong>${noAutoLink(input.publisherDomain)}</strong> was closed (${escapeHtml(input.reason)}).</p>`,
+    `<p style="margin:0 0 14px;font-size:14px;line-height:22px;color:#334155;">${escapeHtml(refundLine)}</p>`,
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">',
+    `<tr><td style="padding:14px 16px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${details.join('')}</table></td></tr>`,
+    '</table>',
+  ].join('');
+
+  const supportHtml = input.supportEmail
+    ? `Questions? Write to <a href="mailto:${escapeHtml(input.supportEmail)}" style="color:#475569;text-decoration:underline;">${escapeHtml(input.supportEmail)}</a>.`
+    : '';
+
+  return {
+    subject,
+    text,
+    html: renderShell({
+      brandName: input.appName,
+      badge: 'Order Refunded',
+      preheader: subject,
+      title: `Order refunded for ${input.publisherDomain}`,
+      titleHtml: `Order refunded for ${noAutoLink(input.publisherDomain)}`,
+      bodyHtml,
+      ctaLabel: 'View order details',
+      ctaUrl: input.orderUrl,
+      ctaHint: 'PayPal refunds usually appear on your statement within a few business days.',
+      footerHtml: supportHtml ? `<p style="margin:0;">${supportHtml}</p>` : `<p style="margin:0;">${escapeHtml(input.appName)}</p>`,
+    }),
+  };
+}

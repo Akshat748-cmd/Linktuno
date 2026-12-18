@@ -42,8 +42,10 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 800_000, held: 1_200_000 });
 
     expect((await w.ops.post(`/api/operator/orders/${id}/published`, { liveUrl: 'https://pub.example/post' })).statusCode).toBe(200);
+    const outboxBeforeVerify = w.h.mailer.outbox.length;
     const v = await w.ops.post(`/api/operator/orders/${id}/verify`, {});
     expect(v.json()).toMatchObject({ order: { status: 'released' } });
+    expect(w.h.mailer.outbox.slice(outboxBeforeVerify).some((m) => m.to === 'cust@example.com' && m.subject.includes('is live!'))).toBe(true);
     expect((await w.r.user.get('/api/wallet')).json()).toMatchObject({ available: 800_000, held: 0 });
     const detail = (await w.r.user.get(`/api/orders/${id}`)).json() as { events: { to: string }[] };
     expect(detail.events.map((e) => e.to)).toContain('released');
