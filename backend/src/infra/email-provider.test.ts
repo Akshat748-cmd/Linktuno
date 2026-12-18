@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config';
-import { BrevoApiEmailProvider, createEmailProvider } from './email-provider';
-import { BrevoApiMailer, parseMailbox } from './mailer';
+import { BrevoApiEmailProvider, ResendApiEmailProvider, createEmailProvider } from './email-provider';
+import { BrevoApiMailer, ResendApiMailer, createConfiguredMailer, parseMailbox } from './mailer';
 
 const prod = {
   NODE_ENV: 'production',
@@ -101,5 +101,73 @@ describe('Brevo HTTPS API mailers', () => {
       {} as never,
     );
     expect(smtpWithKey).toBeInstanceOf(BrevoApiEmailProvider);
+  });
+});
+
+describe('Resend HTTPS API mailers', () => {
+  it('ResendApiMailer sends transactional mail over HTTPS and surfaces errors', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchOk = vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ id: 're_msg_1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const mailer = new ResendApiMailer('re_test_123', 'Linktuno <no-reply@linktuno.appicsoftwares.in>', fetchOk);
+    await mailer.send({ to: 'buyer@example.com', subject: 'Verify', text: 'Confirm', html: '<p>Confirm</p>' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('https://api.resend.com/emails');
+    expect((calls[0]!.init.headers as Record<string, string>)['authorization']).toBe('Bearer re_test_123');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      from: 'Linktuno <no-reply@linktuno.appicsoftwares.in>',
+      to: ['buyer@example.com'],
+      subject: 'Verify',
+      text: 'Confirm',
+      html: '<p>Confirm</p>',
+    });
+
+    const fetchErr = vi.fn(async () => new Response('forbidden', { status: 403 })) as unknown as typeof fetch;
+    await expect(new ResendApiMailer('re_bad', 'a@b.c', fetchErr).send({ to: 'u@e.com', subject: 's', text: 't' })).rejects.toThrow(/403/);
+  });
+
+  it('ResendApiEmailProvider sends outreach via HTTPS and createEmailProvider/createConfiguredMailer prefer RESEND_API_KEY', async () => {
+    const bodies: unknown[] = [];
+    const fetchOk = vi.fn(async (_url: string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ id: 're_out_1' }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const p = new ResendApiEmailProvider('re_out', 'Linktuno Team <team@linktuno.appicsoftwares.in>', fetchOk);
+    const res = await p.send(
+      {
+        to: 'editor@site.com',
+        replyTo: 'linktuno.app+order-1@gmail.com',
+        subject: 'Sponsored post',
+        text: 'Hello',
+        html: '<p>Hello</p>',
+        headers: { 'Message-ID': '<skip@id>', 'X-Linktuno-Order': 'ord-1' },
+      },
+      { idempotencyKey: 'k1' },
+    );
+    expect(res.messageId).toBe('re_out_1');
+    expect(bodies[0]).toEqual({
+      from: 'Linktuno Team <team@linktuno.appicsoftwares.in>',
+      to: ['editor@site.com'],
+      reply_to: 'linktuno.app+order-1@gmail.com',
+      subject: 'Sponsored post',
+      text: 'Hello',
+      html: '<p>Hello</p>',
+      headers: { 'X-Linktuno-Order': 'ord-1' },
+    });
+
+    expect(() => loadConfig({ ...prod, EMAIL_PROVIDER: 'resend' })).toThrow(/RESEND_API_KEY/);
+    const resendCfg = loadConfig({ ...prod, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_123' });
+    expect(createEmailProvider(resendCfg, {} as never)).toBeInstanceOf(ResendApiEmailProvider);
+    expect(createConfiguredMailer(resendCfg)).toBeInstanceOf(ResendApiMailer);
+
+    const smtpWithResend = createEmailProvider(
+      { EMAIL_PROVIDER: 'smtp', SMTP_URL: 'smtp://localhost:1025', RESEND_API_KEY: 're_123', BREVO_API_KEY: 'xkeysib', MAIL_FROM: 'a@b.c', OUTREACH_FROM: undefined },
+      {} as never,
+    );
+    expect(smtpWithResend).toBeInstanceOf(ResendApiEmailProvider);
   });
 });

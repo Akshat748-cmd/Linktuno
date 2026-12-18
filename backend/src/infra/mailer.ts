@@ -124,6 +124,66 @@ export class BrevoApiMailer implements Mailer {
   }
 }
 
+/** Posts a transactional/outreach message to Resend's HTTPS API (`api.resend.com`, port 443). */
+export async function postResendEmail(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  // Fixed vendor host (api.resend.com), never a user-supplied URL.
+  // eslint-disable-next-line no-restricted-globals
+  fetchImpl: typeof fetch = (url, init) => fetch(url, init),
+): Promise<{ id?: string }> {
+  const res = await fetchImpl('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Resend mail failed (${res.status}): ${detail.slice(0, 200)}`);
+  }
+  return (await res.json().catch(() => ({}))) as { id?: string };
+}
+
+/** Delivers transactional email over HTTPS (port 443) via Resend API — works even where SMTP ports are blocked. */
+export class ResendApiMailer implements Mailer {
+  constructor(
+    private readonly apiKey: string,
+    private readonly from: string,
+    private readonly fetchImpl?: typeof fetch,
+  ) {}
+
+  async send(mail: Mail) {
+    await postResendEmail(
+      this.apiKey,
+      {
+        from: this.from,
+        to: [mail.to],
+        subject: mail.subject,
+        text: mail.text,
+        ...(mail.html ? { html: mail.html } : {}),
+      },
+      this.fetchImpl,
+    );
+  }
+}
+
+/** Selects the configured transactional mailer: Resend HTTPS > Brevo HTTPS > SMTP. Returns undefined when none is set. */
+export function createConfiguredMailer(config: {
+  RESEND_API_KEY?: string | undefined;
+  BREVO_API_KEY?: string | undefined;
+  SMTP_URL?: string | undefined;
+  MAIL_FROM: string;
+}): Mailer | undefined {
+  if (config.RESEND_API_KEY) return new ResendApiMailer(config.RESEND_API_KEY, config.MAIL_FROM);
+  if (config.BREVO_API_KEY) return new BrevoApiMailer(config.BREVO_API_KEY, config.MAIL_FROM);
+  if (config.SMTP_URL) return new SmtpMailer(config.SMTP_URL, config.MAIL_FROM);
+  return undefined;
+}
+
 export function extractFirstUrl(text: string): string | null {
   return /https?:\/\/[^\s]+/.exec(text)?.[0] ?? null;
 }

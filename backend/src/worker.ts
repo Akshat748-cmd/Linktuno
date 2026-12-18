@@ -4,7 +4,7 @@ import { PgMetricsCache } from './stores/pg-metrics-cache';
 import { AnalysisPipeline } from './analysis/runner';
 import { SendPipeline } from './campaigns/send-pipeline';
 import { createEmailProvider } from './infra/email-provider';
-import { BrevoApiMailer, ConsoleMailer, SmtpMailer } from './infra/mailer';
+import { ConsoleMailer, createConfiguredMailer } from './infra/mailer';
 import { QuotaAlertService, withEmailProviderQuota } from './infra/quota-alerts';
 import { resolveCachePolicy } from './app';
 import { loadConfig } from './config';
@@ -29,11 +29,7 @@ const providers = createProviders(config, { fetcher, ...(infra.handle ? { metric
 const rawEmailProvider = createEmailProvider(config, providers);
 const quotas = new QuotaAlertService({
   config,
-  mailer: config.BREVO_API_KEY
-    ? new BrevoApiMailer(config.BREVO_API_KEY, config.MAIL_FROM)
-    : config.SMTP_URL
-      ? new SmtpMailer(config.SMTP_URL, config.MAIL_FROM)
-      : new ConsoleMailer(log),
+  mailer: createConfiguredMailer(config) ?? new ConsoleMailer(log),
   ...(infra.redis ? { redis: infra.redis } : {}),
   log,
 });
@@ -41,7 +37,7 @@ const sendPipeline = new SendPipeline({
   campaigns: infra.campaigns,
   analyses: infra.store,
   accounts: infra.accounts,
-  email: config.EMAIL_PROVIDER === 'smtp' || config.EMAIL_PROVIDER === 'brevo' ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider,
+  email: ['smtp', 'brevo', 'resend'].includes(config.EMAIL_PROVIDER) ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider,
   config,
   log,
 });

@@ -4,7 +4,7 @@ import { buildApp, resolveCachePolicy } from './app';
 import { loadConfig } from './config';
 import { initMonitoring } from './infra/monitoring';
 import { createFetcher, createInfra, usesQueue } from './infra/bootstrap';
-import { BrevoApiMailer, ConsoleMailer, SmtpMailer } from './infra/mailer';
+import { ConsoleMailer, createConfiguredMailer } from './infra/mailer';
 import { QuotaAlertService } from './infra/quota-alerts';
 import { createQueues, type Queues } from './queue/queues';
 import { QueueRunner } from './queue/queue-runner';
@@ -29,11 +29,7 @@ if (redis) {
   };
 }
 
-const rawMailer = config.BREVO_API_KEY
-  ? new BrevoApiMailer(config.BREVO_API_KEY, config.MAIL_FROM)
-  : config.SMTP_URL
-    ? new SmtpMailer(config.SMTP_URL, config.MAIL_FROM)
-    : undefined;
+const rawMailer = createConfiguredMailer(config);
 const quotas = new QuotaAlertService({
   config,
   mailer: rawMailer ?? new ConsoleMailer({ info: (o, m) => console.info(m, o) }),
@@ -58,7 +54,7 @@ const app = await buildApp({
   ...(rawMailer ? { mailer: rawMailer } : {}),
 });
 
-if (config.NODE_ENV === 'production' && !config.SMTP_URL && !config.BREVO_API_KEY) app.log.error('Neither BREVO_API_KEY nor SMTP_URL is set: password-reset and email-verification mails are NOT being sent (links are only written to this log). Set BREVO_API_KEY (recommended on Render) or SMTP_URL.');
+if (config.NODE_ENV === 'production' && !config.SMTP_URL && !config.BREVO_API_KEY && !config.RESEND_API_KEY) app.log.error('Neither RESEND_API_KEY, BREVO_API_KEY, nor SMTP_URL is set: password-reset and email-verification mails are NOT being sent (links are only written to this log). Set RESEND_API_KEY or BREVO_API_KEY.');
 if (!config.DATABASE_URL) app.log.warn('DATABASE_URL not set: using IN-MEMORY stores. Data is lost on restart (dev only).');
 if (!config.REDIS_URL) app.log.warn('REDIS_URL not set: rate limits and spend counters are per-process (dev only).');
 app.log.info(queues ? 'jobs: queued (run `npm run dev:worker` / the worker process)' : 'jobs: in-process (no worker needed)');

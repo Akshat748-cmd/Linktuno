@@ -26,7 +26,7 @@ import { InMemoryCampaignStore, type CampaignStore } from './campaign-store';
 import { createAuth, type Auth } from './auth/create-auth';
 import { resolvePaymentCurrency, type Config } from './config';
 import { MemoryLimiter, type Limiter } from './infra/limiter';
-import { BrevoApiMailer, ConsoleMailer, type Mailer } from './infra/mailer';
+import { ConsoleMailer, createConfiguredMailer, type Mailer } from './infra/mailer';
 import { QuotaAlertService, withEmailProviderQuota, withMailerQuota } from './infra/quota-alerts';
 import { COST, MemorySpendTracker, type SpendTracker } from './infra/spend';
 import { registerAccountRoutes } from './routes/account';
@@ -118,7 +118,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const campaigns = deps.campaigns ?? new InMemoryCampaignStore();
   const limiter = deps.limiter ?? new MemoryLimiter();
   const spend = deps.spend ?? new MemorySpendTracker();
-  const rawMailer = deps.mailer ?? (config.BREVO_API_KEY ? new BrevoApiMailer(config.BREVO_API_KEY, config.MAIL_FROM) : new ConsoleMailer(app.log));
+  const rawMailer = deps.mailer ?? createConfiguredMailer(config) ?? new ConsoleMailer(app.log);
   const quotas =
     deps.quotas ??
     new QuotaAlertService({
@@ -127,12 +127,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       ...(deps.redis ? { redis: deps.redis } : {}),
       log: app.log,
     });
-  const mailer = config.SMTP_URL || config.BREVO_API_KEY ? withMailerQuota(rawMailer, quotas) : rawMailer;
+  const mailer = config.SMTP_URL || config.BREVO_API_KEY || config.RESEND_API_KEY ? withMailerQuota(rawMailer, quotas) : rawMailer;
   const auth = deps.auth ?? createAuth({ config, mailer, log: app.log, ...(deps.db ? { db: deps.db } : {}) });
   const fetcher = deps.fetcher ?? createSafeFetch({ userAgent: `LinktunoBot/1.0 (+${config.BOT_CONTACT_URL})` });
   const providers = deps.providers ?? createProviders(config, { fetcher, ...(deps.db ? { metricsCache: new PgMetricsCache(deps.db) } : {}) });
   const rawEmailProvider = createEmailProvider(config, providers);
-  const trackedEmailProvider = config.EMAIL_PROVIDER === 'smtp' || config.EMAIL_PROVIDER === 'brevo' ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider;
+  const trackedEmailProvider = ['smtp', 'brevo', 'resend'].includes(config.EMAIL_PROVIDER) ? withEmailProviderQuota(rawEmailProvider, quotas) : rawEmailProvider;
   const { cacheScope, cacheTtlMs } = resolveCachePolicy(config);
   const runner =
     deps.runner ??
