@@ -3,9 +3,10 @@ import { registrableDomain, sanitizeScraped } from '@linktuno/core';
 import { hashEmail } from '@linktuno/core/server';
 import type { EmailProvider } from '@linktuno/providers';
 import type { Pool } from 'pg';
+import type { AccountStore } from '../account-store';
 import type { CampaignStore } from '../campaign-store';
 import type { Config } from '../config';
-import { renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail } from '../infra/email-templates';
+import { renderDealPortalEmail, renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail } from '../infra/email-templates';
 import type { Mailer } from '../infra/mailer';
 import type { AnalysisStore } from '../store';
 import { OrderError, type Order, type OrderService } from './order-service';
@@ -14,6 +15,10 @@ import type { PublisherCatalogEntry, PublisherCatalogRepo } from './publisher-ca
 export type OutreachResult =
   | { sent: true; messageId: string }
   | { sent: false; reason: 'SENDING_DISABLED' | 'NO_CONTACT' | 'SUPPRESSED' | 'RECENTLY_CONTACTED' | 'NOT_MATCHED' | 'CATALOG_QUOTED' };
+
+export type DealLinkResult =
+  | { sent: true; messageId: string; replyUrl: string }
+  | { sent: false; reason: 'SENDING_DISABLED' | 'NO_CONTACT' | 'SUPPRESSED' | 'BAD_STATUS' };
 
 type Log = { error: (o: unknown, m?: string) => void };
 
@@ -87,18 +92,21 @@ export type PublisherReplyInput =
       turnaroundDays?: number | null;
       alsoAcceptsExchange?: boolean;
       alsoAcceptsFree?: boolean;
+      catalogOptIn?: boolean;
       notes?: string;
     }
   | {
       action: 'accept_exchange';
       exchangeWantUrl?: string;
       turnaroundDays?: number | null;
+      catalogOptIn?: boolean;
       notes?: string;
     }
   | {
       action: 'accept_free';
       acceptedTopic: string;
       turnaroundDays?: number | null;
+      catalogOptIn?: boolean;
       notes?: string;
     }
   | { action: 'mark_published'; liveUrl: string }
@@ -116,9 +124,9 @@ function cleanPlainBody(raw: string, max = 20_000): string {
 }
 
 /**
- * Sends the first email of an order: Linktuno writes to the publisher ON BEHALF of the customer, says so plainly,
- * and includes a 1-click reply card link. Replies also work via a per-order email address. Guard rails: global kill switch,
- * suppression list, recipient cooldown across all customers, one email per order (idempotency key), unsubscribe link in every mail.
+ * Sends Email #1 (plain-text human opener, zero portal link) and Email #2 (signed deal/escrow portal link after publisher reply).
+ * Replies also work via a per-order Reply-To address. Guard rails: global kill switch, suppression list,
+ * recipient cooldown across all customers, one email per step (idempotency key), opt-out in every mail.
  */
 export class OutreachService {
   constructor(
@@ -127,6 +135,7 @@ export class OutreachService {
       orders: OrderService;
       catalog?: PublisherCatalogRepo;
       analyses: AnalysisStore;
+      accounts?: Pick<AccountStore, 'getProfile'>;
       campaigns: Pick<CampaignStore, 'isSuppressed' | 'suppress'>;
       email: EmailProvider;
       mailer?: Mailer;
@@ -177,8 +186,10 @@ export class OutreachService {
     const unsubUrl = `${base}/api/outreach/unsubscribe/${order.id}/${unsubscribeSig(config.HASH_SECRET, order.id)}`;
     const replyUrl = `${base}/p/${order.id}/${replySig(config.HASH_SECRET, order.id)}`;
     const targetUrl = order.targetUrl ?? `https://${site}`;
+    const profile = this.d.accounts ? await this.d.accounts.getProfile(order.userId) : null;
+    const senderName = profile?.senderName?.trim() || null;
 
-    const { subject, text, html } = renderOutreachEmail({
+    const { subject, text } = renderOutreachEmail({
       kind: order.kind,
       site,
       targetDomain: order.domain,
@@ -188,6 +199,67 @@ export class OutreachService {
       sampleUrls: order.sampleUrls,
       anchorText: order.anchorText,
       articleBrief: order.articleBrief,
+      senderName,
+      includePortalLink: false,
+      replyUrl,
+      unsubUrl,
+      platformName: config.PLATFORM_NAME,
+      platformAddress: config.PLATFORM_ADDRESS,
+      supportEmail: config.SUPPORT_EMAIL,
+    });
+
+    const { messageId } = await email.send(
+      {
+        to: order.contactEmailOverride ?? config.DEV_OUTREACH_TO ?? resolved.email,
+        replyTo: buildReplyTo(order.id, config),
+        subject,
+        text,
+        headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'X-Linktuno-Order': order.id },
+      },
+      { idempotencyKey: `order-outreach:${order.id}` },
+    );
+    await pool.query(
+      "insert into order_messages (order_id, direction, recipient_hash, hash_kid, subject, body, external_id, provider_message_id) values ($1,'out',$2,$3,$4,$5,$6,$7) on conflict (external_id) do nothing",
+      [order.id, hash, kid, subject, text, `out:${order.id}`, messageId],
+    );
+    await orders.contacted(order.id);
+    return { sent: true, messageId };
+  }
+
+  /** Sends Email #2 (signed deal & escrow portal link) once a publisher replies positively to cold Email #1. */
+  async sendDealLink(orderId: string): Promise<DealLinkResult> {
+    const { pool, orders, campaigns, email, config } = this.d;
+    const order = await orders.get(orderId);
+    if (!['matched', 'contacted', 'quoted'].includes(order.status)) {
+      return { sent: false, reason: 'BAD_STATUS' };
+    }
+    if (config.SENDING_ENABLED !== 'true') return { sent: false, reason: 'SENDING_DISABLED' };
+
+    const resolved = await this.resolvePublisherEmail(order);
+    if (!resolved) return { sent: false, reason: 'NO_CONTACT' };
+    const { hash, kid } = hashEmail(resolved.email, config.HASH_SECRET);
+    if (await campaigns.isSuppressed(hash)) return { sent: false, reason: 'SUPPRESSED' };
+
+    const rawDomain = resolved.analysisDomain ?? (order.targetUrl ? new URL(order.targetUrl).hostname.replace(/^www\./, '') : 'customer');
+    const site = registrableDomain(rawDomain) ?? rawDomain;
+    const base = config.PUBLIC_URL.replace(/\/$/, '');
+    const unsubUrl = `${base}/api/outreach/unsubscribe/${order.id}/${unsubscribeSig(config.HASH_SECRET, order.id)}`;
+    const replyUrl = `${base}/p/${order.id}/${replySig(config.HASH_SECRET, order.id)}`;
+    const targetUrl = order.targetUrl ?? `https://${site}`;
+    const profile = this.d.accounts ? await this.d.accounts.getProfile(order.userId) : null;
+    const senderName = profile?.senderName?.trim() || null;
+
+    const { subject, text, html } = renderDealPortalEmail({
+      kind: order.kind,
+      site,
+      targetDomain: order.domain,
+      targetUrl,
+      exchangeUrls: order.exchangeUrls,
+      pitchTopics: order.pitchTopics,
+      sampleUrls: order.sampleUrls,
+      anchorText: order.anchorText,
+      articleBrief: order.articleBrief,
+      senderName,
       replyUrl,
       unsubUrl,
       platformName: config.PLATFORM_NAME,
@@ -202,16 +274,18 @@ export class OutreachService {
         subject,
         text,
         html,
-        headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', 'X-Linktuno-Order': order.id },
+        headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'X-Linktuno-Order': order.id },
       },
-      { idempotencyKey: `order-outreach:${order.id}` },
+      { idempotencyKey: `order-deal-link:${order.id}` },
     );
     await pool.query(
       "insert into order_messages (order_id, direction, recipient_hash, hash_kid, subject, body, external_id, provider_message_id) values ($1,'out',$2,$3,$4,$5,$6,$7) on conflict (external_id) do nothing",
-      [order.id, hash, kid, subject, text, `out:${order.id}`, messageId],
+      [order.id, hash, kid, subject, text, `deal-link:${order.id}`, messageId],
     );
-    await orders.contacted(order.id);
-    return { sent: true, messageId };
+    if (order.status === 'matched') {
+      await orders.contacted(order.id);
+    }
+    return { sent: true, messageId, replyUrl };
   }
 
   /** Sends a transactional email to the buyer as soon as a quote is recorded. */
@@ -359,7 +433,7 @@ export class OutreachService {
     const turnaround = input.turnaroundDays && input.turnaroundDays > 0 ? Math.min(90, Math.round(input.turnaroundDays)) : null;
 
     if (input.action === 'quote') {
-      if (catalog && !cur.contactEmailOverride) {
+      if (catalog && !cur.contactEmailOverride && input.catalogOptIn === true) {
         await catalog.upsert({
           domain: cur.domain,
           acceptsPaid: true,
@@ -372,7 +446,7 @@ export class OutreachService {
         });
       }
       if (cur.kind !== 'paid') {
-        // Publisher countered a free/exchange enquiry with a paid-only rate: save to catalog and decline this free/exchange request cleanly.
+        // Publisher countered a free/exchange enquiry with a paid-only rate: save to catalog (if opted in) and decline this free/exchange request cleanly.
         if (['matched', 'contacted', 'quoted'].includes((await orders.get(orderId)).status)) {
           return await orders.close(orderId, 'declined', 'publisher');
         }
@@ -385,7 +459,7 @@ export class OutreachService {
 
     if (input.action === 'accept_exchange') {
       const wantUrl = input.exchangeWantUrl ? sanitizeScraped(input.exchangeWantUrl, 500) : null;
-      if (catalog && !cur.contactEmailOverride) {
+      if (catalog && !cur.contactEmailOverride && input.catalogOptIn === true) {
         await catalog.upsert({
           domain: cur.domain,
           acceptsExchange: true,
@@ -403,7 +477,7 @@ export class OutreachService {
 
     // accept_free
     const chosenTopic = sanitizeScraped(input.acceptedTopic, 160);
-    if (catalog && !cur.contactEmailOverride) {
+    if (catalog && !cur.contactEmailOverride && input.catalogOptIn === true) {
       await catalog.upsert({
         domain: cur.domain,
         acceptsFree: true,

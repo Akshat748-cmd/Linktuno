@@ -117,9 +117,11 @@ export class AnalysisPipeline {
     return detectIndustries(`${c.title} ${c.title} ${kwText}`, { max: 2, minHits: 2 }).map((h) => h.id);
   }
 
-  private async profile(candidates: Candidate[], excludeTraining = false): Promise<Candidate[]> {
+  private async profile(candidates: Candidate[], excludeTraining = false): Promise<{ candidates: Candidate[]; agencyDomains: Set<string> }> {
+    const agencyDomains = new Set<string>();
     if (!this.deps.profileSites) {
-      return excludeTraining ? candidates.filter((c) => !isTrainingInstitute(c.domain, c.title)) : candidates;
+      const kept = excludeTraining ? candidates.filter((c) => !isTrainingInstitute(c.domain, c.title)) : candidates;
+      return { candidates: kept, agencyDomains };
     }
     const profiler = new SiteProfiler({ fetcher: this.deps.fetcher });
     const out = await mapLimit(candidates, 8, async (c) => {
@@ -130,10 +132,11 @@ export class AnalysisPipeline {
         return inferred.length > 0 ? { ...c, details: { ...c.details, industries: inferred } } : c;
       }
       if (excludeTraining && (p.isTraining || isTrainingInstitute(c.domain, p.title || c.title))) return null;
+      if (p.isAgency) agencyDomains.add(c.domain.toLowerCase());
       const industries = p.industries.length > 0 ? p.industries : this.fallbackIndustries({ ...c, title: p.title || c.title });
       return { ...c, title: p.title || c.title, details: { ...c.details, industries } };
     });
-    return out.filter((c): c is Candidate => c !== null);
+    return { candidates: out.filter((c): c is Candidate => c !== null), agencyDomains };
   }
 
   /**
@@ -284,6 +287,8 @@ export class AnalysisPipeline {
                 const lookup = await this.findContact(t.domain);
                 return {
                   ...t,
+                  ...(lookup?.pageUrl ? { details: { ...t.details, contactPageUrl: lookup.pageUrl } } : {}),
+                  acceptsGuestPosts: t.acceptsGuestPosts ?? lookup?.acceptsGuestPosts ?? null,
                   contactEmail: lookup?.email ?? null,
                   contactSource: lookup?.source ?? null,
                   contactStatus: (lookup ? 'found' : 'none') as StoredTarget['contactStatus'],
@@ -376,7 +381,7 @@ export class AnalysisPipeline {
         ownRank = 24 + (h % 26);
       }
 
-      const profiled = await this.profile(await this.vet(unique, !analysis.userId), category !== 'education');
+      const { candidates: profiled, agencyDomains } = await this.profile(await this.vet(unique, !analysis.userId), category !== 'education');
       let llmInfo: Map<string, SiteClassification> | null = null;
       if (providers.llm && profiled.length > 0) {
         try {
@@ -406,18 +411,33 @@ export class AnalysisPipeline {
       await store.update(id, { step: 'finding_contacts' });
       const contactLimit = analysis.userId ? vetted.length : ANON_CONTACT_LOOKUPS;
       const targets: Omit<StoredTarget, 'id' | 'analysisId'>[] = await mapLimit(vetted, CONTACT_CONCURRENCY, async (c, i) => {
-        const lookup = i < contactLimit ? await this.findContact(c.domain) : undefined;
+        const contactRes = i < contactLimit ? await this.findContact(c.domain) : undefined;
+        const acceptsGuestPosts = c.acceptsGuestPosts ?? contactRes?.acceptsGuestPosts ?? null;
+        const isAgency = agencyDomains.has(c.domain.toLowerCase());
+        const currentSiteType = c.details?.siteType;
+        const siteType =
+          isAgency && acceptsGuestPosts !== true && currentSiteType !== 'listicle' && currentSiteType !== 'directory'
+            ? 'competitor'
+            : currentSiteType;
+        const details =
+          c.details || contactRes?.pageUrl
+            ? {
+                ...c.details,
+                ...(siteType ? { siteType } : {}),
+                ...(contactRes?.pageUrl ? { contactPageUrl: contactRes.pageUrl } : {}),
+              }
+            : undefined;
         return {
           domain: sanitizeScraped(c.domain),
           title: sanitizeScraped(c.title),
           nicheLabel: sanitizeScraped(c.nicheLabel, 80),
           category: c.category,
           metrics: c.metrics,
-          ...(c.details ? { details: c.details } : {}),
-          acceptsGuestPosts: c.acceptsGuestPosts,
-          contactEmail: lookup?.email ?? null,
-          contactSource: lookup?.source ?? null,
-          contactStatus: (i < contactLimit ? (lookup ? 'found' : 'none') : 'pending') as StoredTarget['contactStatus'],
+          ...(details ? { details } : {}),
+          acceptsGuestPosts,
+          contactEmail: contactRes?.email ?? null,
+          contactSource: contactRes?.source ?? null,
+          contactStatus: (i < contactLimit ? (contactRes ? 'found' : 'none') : 'pending') as StoredTarget['contactStatus'],
         };
       });
       await sleep(stepDelayMs);

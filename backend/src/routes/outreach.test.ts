@@ -21,7 +21,7 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
   };
   const sentMail = (w: Awaited<ReturnType<typeof world>>) => w.h.mail.sent;
 
-  it('placing an order emails the publisher on behalf of the customer, with reply-to, opt-out and honest wording', async () => {
+  it('placing an order sends plain-text human Email #1 with real senderName, reply-to, opt-out, and no portal link', async () => {
     const w = await world();
     const before = sentMail(w).length;
     const id = await place(w);
@@ -30,13 +30,15 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     expect(mails).toHaveLength(1);
     const m = mails[0]!;
     expect(m.replyTo).toBe(`order+${id}@${w.h.config.SENDING_DOMAIN}`);
-    expect(m.text).toContain('on behalf of mysite.com');
+    expect(m.subject).toMatch(/^Quick question about contributing to /);
+    expect(m.text).toContain('mysite.com');
     expect(m.text).toContain('https://mysite.com/landing');
-    expect(m.text).toMatch(/opt out here/i);
-    expect(m.html).toBeTruthy();
-    expect(m.html).toContain(`/p/${id}/`);
-    expect(m.html).toContain('Respond in 1 Click');
+    expect(m.text).toContain('Asha Rao');
+    expect(m.text).toMatch(/opt out/i);
+    expect(m.text).not.toContain(`/p/${id}/`);
+    expect(m.html).toBeUndefined();
     expect(m.headers['List-Unsubscribe']).toContain(`/api/outreach/unsubscribe/${id}/`);
+    expect(m.headers['List-Unsubscribe-Post']).toBeUndefined();
     expect((await w.r.user.get(`/api/orders/${id}`)).json()).toMatchObject({ order: { status: 'contacted' } });
   });
 
@@ -105,38 +107,91 @@ describe.skipIf(!postgresAvailable())('outreach + replies (Postgres)', () => {
     expect((await w.r.user.get(`/api/operator/orders/${id}/messages`)).statusCode).toBe(403);
   });
 
-  it('1-click publisher reply card quotes the order, saves to publisher_catalog, and auto-quotes future orders instantly', async () => {
+  it('1-click publisher reply card respects explicit catalogOptIn and gates payoutOnFile until escrow is funded', async () => {
     const w = await world();
-    const id = await place(w, 0);
-    const sig = replySig(w.h.config.HASH_SECRET, id);
+    const idNoOptIn = await place(w, 0);
+    const sigNoOptIn = replySig(w.h.config.HASH_SECRET, idNoOptIn);
     const pub = w.h.newClient();
 
-    expect((await pub.get(`/api/outreach/reply/${id}/${'0'.repeat(32)}`)).statusCode).toBe(404);
-    const card = await pub.get(`/api/outreach/reply/${id}/${sig}`);
-    expect(card.statusCode).toBe(200);
-    expect(card.json()).toMatchObject({ orderId: id, kind: 'paid', customerDomain: 'mysite.com' });
+    expect((await pub.get(`/api/outreach/reply/${idNoOptIn}/${'0'.repeat(32)}`)).statusCode).toBe(404);
+    const cardBefore = await pub.get(`/api/outreach/reply/${idNoOptIn}/${sigNoOptIn}`);
+    expect(cardBefore.statusCode).toBe(200);
+    expect(cardBefore.json()).toMatchObject({ orderId: idNoOptIn, kind: 'paid', customerDomain: 'mysite.com', payoutOnFile: null });
 
-    const submit = await pub.post(`/api/outreach/reply/${id}/${sig}`, {
+    // Default (catalogOptIn omitted / false): quotes the order but does NOT silently enroll into publisher_catalog
+    const submitNoOptIn = await pub.post(`/api/outreach/reply/${idNoOptIn}/${sigNoOptIn}`, {
+      action: 'quote',
+      priceMinor: 250_000,
+      turnaroundDays: 3,
+      catalogOptIn: false,
+      notes: 'One-off quote only',
+    });
+    expect(submitNoOptIn.statusCode).toBe(200);
+    expect(submitNoOptIn.json().order).toMatchObject({ status: 'quoted', publisherPrice: 250_000 });
+    expect(((await pub.get(`/api/outreach/reply/${idNoOptIn}/${sigNoOptIn}`)).json() as { payoutOnFile: unknown }).payoutOnFile).toBeNull();
+
+    const targetsAfterNoOptIn = await w.r.user.get(`/api/analyses/${w.r.analysisId}/targets?page=1`);
+    expect((targetsAfterNoOptIn.json().items as Array<{ catalog?: unknown }>).some((t) => Boolean(t.catalog))).toBe(false);
+
+    // Explicit catalogOptIn: true enrolls the site and auto-quotes future paid orders instantly
+    const idOptIn = await place(w, 1);
+    const sigOptIn = replySig(w.h.config.HASH_SECRET, idOptIn);
+    const submitOptIn = await pub.post(`/api/outreach/reply/${idOptIn}/${sigOptIn}`, {
       action: 'quote',
       priceMinor: 350_000,
       turnaroundDays: 4,
+      catalogOptIn: true,
       alsoAcceptsExchange: true,
       notes: '1,200+ words, original examples',
     });
-    expect(submit.statusCode).toBe(200);
-    expect(submit.json().order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
+    expect(submitOptIn.statusCode).toBe(200);
+    expect(submitOptIn.json().order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
 
-    // Target list now surfaces the opted-in catalog rate
     const targetsRes = await w.r.user.get(`/api/analyses/${w.r.analysisId}/targets?page=1`);
     const cataloged = (targetsRes.json().items as Array<{ catalog?: { paidPriceMinor: number; acceptsExchange: boolean } }>).find((t) => t.catalog);
     expect(cataloged?.catalog).toMatchObject({ paidPriceMinor: 350_000, acceptsExchange: true });
 
-    // A second paid order for the same publisher auto-quotes immediately from the catalog without sending another cold email!
+    // A second paid order for the opted-in publisher auto-quotes immediately from the catalog without sending another cold email
     const mailCountBefore = sentMail(w).length;
-    const id2 = await place(w, 0);
+    const id2 = await place(w, 1);
     expect(sentMail(w).length).toBe(mailCountBefore);
     const secondOrder = (await w.r.user.get(`/api/orders/${id2}`)).json();
     expect(secondOrder.order).toMatchObject({ status: 'quoted', publisherPrice: 350_000 });
+  });
+
+  it('operator can send Email #2 (deal/escrow portal link) via POST /api/operator/orders/:id/send-deal-link', async () => {
+    const w = await world();
+    const ops = w.ops ?? (await w.h.signup('ops@example.com'));
+    await w.h.verifyEmail(ops, 'ops@example.com');
+    const id = await place(w, 0);
+    await w.h.sendIdle();
+
+    // Non-operator is forbidden
+    expect((await w.r.user.post(`/api/operator/orders/${id}/send-deal-link`, {})).statusCode).toBe(403);
+
+    const before = sentMail(w).length;
+    const res = await ops.post(`/api/operator/orders/${id}/send-deal-link`, {});
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { ok: boolean; messageId: string; replyUrl: string };
+    expect(body.ok).toBe(true);
+    expect(body.replyUrl).toContain(`/p/${id}/`);
+
+    const sent = sentMail(w).slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.subject).toMatch(/^Re: Quick question about contributing to /);
+    expect(sent[0]!.text).toContain(body.replyUrl);
+    expect(sent[0]!.text).toContain('Linktuno Escrow');
+    expect(sent[0]!.html).toContain(body.replyUrl);
+
+    // Recorded in operator message thread
+    const msgs = (await ops.get(`/api/operator/orders/${id}/messages`)).json() as { messages: Array<{ direction: string; body: string }> };
+    expect(msgs.messages.some((m) => m.direction === 'out' && m.body.includes(body.replyUrl))).toBe(true);
+
+    // Declining the order blocks sending a deal portal link (409 BAD_STATUS)
+    expect((await ops.post(`/api/operator/orders/${id}/decline`, {})).statusCode).toBe(200);
+    const blocked = await ops.post(`/api/operator/orders/${id}/send-deal-link`, {});
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json()).toMatchObject({ error: { code: 'BAD_STATUS' } });
   });
 
   it('supports Gmail +order-<uuid> Reply-To via REPLY_TO_EMAIL and extracts order ids from both formats', async () => {

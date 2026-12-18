@@ -10,9 +10,13 @@ export interface SiteProfile {
   industries: string[];
   /** True when the site's homepage identifies it as a coaching center or training institute. */
   isTraining?: boolean;
+  /** True when the site's homepage/nav displays commercial service-agency signals. */
+  isAgency?: boolean;
 }
 
 const INDUSTRIES_HEADING_RE = /\b(industries|sectors|verticals)\s+(we\s+)?(serve|work\s+in|cover|focus|transform)\b|^industries(\s+we\s+serve)?$/i;
+const AGENCY_SIGNAL_RE =
+  /\b(hire\s+(?:dedicated\s+)?developers|industries\s+we\s+serve|custom\s+software(?:\s+development)?|our\s+services|get\s+a\s+quote|request\s+a\s+quote|book\s+a\s+demo|software\s+development\s+(?:company|services|agency)|app\s+development\s+(?:company|services|agency)|web\s+development\s+(?:company|services|agency)|digital\s+agency|it\s+consulting|staff\s+augmentation|dedicated\s+development\s+team)\b/i;
 
 /**
  * Reads a target's homepage (robots.txt respected, SSRF-safe fetcher) and determines its core industries.
@@ -51,9 +55,14 @@ export class SiteProfiler {
         }
       });
 
+      const nav = $('nav a, header a').map((_, el) => $(el).text()).get().slice(0, 30).join(' ');
+      const bodySample = $('body').text().replace(/\s+/g, ' ').slice(0, 6000);
+      const isAgency =
+        servedSection.trim().length > 0 ||
+        AGENCY_SIGNAL_RE.test(`${title} ${description} ${allHeadings} ${nav} ${bodySample}`);
+
       let industries: string[];
       if (servedSection.trim().length > 0) {
-        const nav = $('nav a, header a').map((_, el) => $(el).text()).get().slice(0, 30).join(' ');
         industries = detectIndustries(`${servedSection} ${nav} ${title}`, { max: maxIndustries, minHits: 2 }).map((h) => h.id);
       } else {
         // Focus strictly on core identity (title + meta description + H1 weighted 2x + top H2s) — never 12KB of noisy body text.
@@ -65,7 +74,7 @@ export class SiteProfiler {
         industries = coreHits.filter((h) => h.hits >= Math.ceil(topScore * 0.55)).map((h) => h.id);
       }
 
-      return { title, industries, isTraining };
+      return { title, industries, isTraining, isAgency };
     } catch (err) {
       if (err instanceof SafeFetchError) return null;
       return null;

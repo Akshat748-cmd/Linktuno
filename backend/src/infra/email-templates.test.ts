@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { extractFirstUrl } from './mailer';
-import { escapeHtml, renderOrderApprovedEmail, renderOutreachEmail, renderQuoteReadyEmail, renderResetPasswordEmail, renderVerifyEmail, safeHttpUrl } from './email-templates';
+import {
+  escapeHtml,
+  renderDealPortalEmail,
+  renderOrderApprovedEmail,
+  renderOutreachEmail,
+  renderQuoteReadyEmail,
+  renderResetPasswordEmail,
+  renderVerifyEmail,
+  safeHttpUrl,
+} from './email-templates';
 
 describe('email templates', () => {
   it('escapes HTML entities and blocks non-http(s) URLs', () => {
@@ -30,7 +39,7 @@ describe('email templates', () => {
     expect(out.html).toContain(`href="${resetUrl}"`);
   });
 
-  it('renderOutreachEmail renders paid, exchange, and free modes and escapes untrusted inputs', () => {
+  it('renderOutreachEmail (Email #1) is plain-text human copy with real senderName and no portal link by default', () => {
     const base = {
       site: 'mysite.com',
       targetDomain: 'pubblog.com',
@@ -40,6 +49,7 @@ describe('email templates', () => {
       sampleUrls: ['https://mysite.com/post-1'],
       anchorText: 'cloud security tool',
       articleBrief: 'Include practical benchmarks.',
+      senderName: 'Asha Rao',
       replyUrl: 'https://linktuno.com/p/order-1/sig',
       unsubUrl: 'https://linktuno.com/api/outreach/unsubscribe/order-1/sig',
       platformName: 'Linktuno',
@@ -48,21 +58,70 @@ describe('email templates', () => {
     } as const;
 
     const paid = renderOutreachEmail({ ...base, kind: 'paid', exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
-    expect(paid.subject).toContain('Sponsored post enquiry');
-    expect(paid.html).toContain('Sponsored Placement Enquiry');
-    expect(paid.html).toContain('Respond in 1 Click');
+    expect(paid.subject).toBe('Quick question about contributing to pubblog.com');
+    expect(paid.subject).not.toMatch(/sponsored post enquiry/i);
+    expect(paid.html).toBeUndefined();
+    expect(paid.text).toContain('mysite.com');
+    expect(paid.text).toContain('pubblog.com');
+    expect(paid.text).toContain('Asha Rao');
+    expect(paid.text).toContain(base.unsubUrl);
+    expect(paid.text).not.toContain('/p/');
+    expect(paid.text).not.toContain(base.replyUrl);
+    expect(paid.text).not.toMatch(/Respond in 1 Click|Sponsored post enquiry/i);
+
+    // Fallback signer when senderName is absent
+    const fallback = renderOutreachEmail({ ...base, kind: 'paid', senderName: null, exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
+    expect(fallback.text).toContain('Editorial team for mysite.com');
+
+    // Optional includePortalLink=true includes replyUrl when explicitly requested
+    const withLink = renderOutreachEmail({ ...base, kind: 'paid', includePortalLink: true, exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
+    expect(withLink.text).toContain(base.replyUrl);
+    expect(withLink.html).toBeUndefined();
+
+    const exchange = renderOutreachEmail({ ...base, kind: 'exchange', pitchTopics: [], sampleUrls: [] });
+    expect(exchange.subject).toBe('Content collaboration idea: mysite.com & pubblog.com');
+    expect(exchange.html).toBeUndefined();
+    expect(exchange.text).toContain('https://mysite.com/partners');
+    expect(exchange.text).not.toContain('/p/');
+
+    const free = renderOutreachEmail({ ...base, kind: 'free', exchangeUrls: [] });
+    expect(free.subject).toBe('Article idea for pubblog.com');
+    expect(free.html).toBeUndefined();
+    expect(free.text).toContain('Cloud Security');
+    expect(free.text).toContain('https://mysite.com/post-1');
+    expect(free.text).not.toContain('/p/');
+  });
+
+  it('renderDealPortalEmail (Email #2) includes signed replyUrl, Escrow explanation, and escapes HTML inputs', () => {
+    const base = {
+      site: 'mysite.com',
+      targetDomain: 'pubblog.com',
+      targetUrl: 'https://mysite.com/guide',
+      exchangeUrls: ['https://mysite.com/partners'],
+      pitchTopics: ['Cloud Security <img src=x onerror=alert(1)>'],
+      sampleUrls: ['https://mysite.com/post-1'],
+      anchorText: 'cloud security tool',
+      articleBrief: 'Include practical benchmarks.',
+      senderName: 'Asha Rao',
+      replyUrl: 'https://linktuno.com/p/order-1/sig',
+      unsubUrl: 'https://linktuno.com/api/outreach/unsubscribe/order-1/sig',
+      platformName: 'Linktuno',
+      platformAddress: 'Appic Softwares <Jaipur>',
+      supportEmail: 'linktuno.app@gmail.com',
+    } as const;
+
+    const paid = renderDealPortalEmail({ ...base, kind: 'paid', exchangeUrls: [], pitchTopics: [], sampleUrls: [] });
+    expect(paid.subject).toBe('Re: Quick question about contributing to pubblog.com');
+    expect(paid.text).toContain(base.replyUrl);
+    expect(paid.text).toContain('Linktuno Escrow');
+    expect(paid.text).toContain('Asha Rao');
     expect(paid.html).toContain(base.replyUrl);
     expect(paid.html).toContain(base.unsubUrl);
     expect(paid.html).toContain('Appic Softwares &lt;Jaipur&gt;');
-    expect(paid.text).toContain('on behalf of mysite.com');
+    expect(paid.html).toContain('Escrow Deal Portal');
 
-    const exchange = renderOutreachEmail({ ...base, kind: 'exchange', pitchTopics: [], sampleUrls: [] });
-    expect(exchange.subject).toContain('Link exchange proposal');
-    expect(exchange.html).toContain('Pages offered');
-    expect(exchange.html).toContain('https://mysite.com/partners');
-
-    const free = renderOutreachEmail({ ...base, kind: 'free', exchangeUrls: [] });
-    expect(free.subject).toContain('Editorial guest article pitch');
+    const free = renderDealPortalEmail({ ...base, kind: 'free', exchangeUrls: [] });
+    expect(free.subject).toBe('Re: Article idea for pubblog.com');
     expect(free.html).toContain('Proposed topics');
     expect(free.html).toContain('Writing samples');
     expect(free.html).toContain('&lt;img src=x onerror=alert(1)&gt;');

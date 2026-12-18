@@ -42,7 +42,7 @@ function httpUrlError(value: string): string | null {
 }
 
 function exchangeIneligibleReason(t: TargetView, ownRank: number | null): string | null {
-  if (t.siteType === 'competitor') return 'Direct competitor — not eligible for link swap';
+  if (t.siteType === 'competitor') return 'Direct competitor — excluded';
   const rank = typeof t.metrics['rank'] === 'number' ? t.metrics['rank'] : null;
   if (rank !== null && ownRank !== null && rank - ownRank > MAX_EXCHANGE_RANK_GAP) {
     return `Rank ${Math.round(rank)} vs your Rank ${Math.round(ownRank)} — gap > ${MAX_EXCHANGE_RANK_GAP} for peer swap`;
@@ -107,9 +107,22 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
   const isPaid = !isExchange && !isFree;
 
   const canSelectTarget = useCallback(
-    (t: TargetView) => t.contactAvailable && (!isExchange || exchangeIneligibleReason(t, ownRank) === null),
+    (t: TargetView) => t.siteType !== 'competitor' && t.contactAvailable && (!isExchange || exchangeIneligibleReason(t, ownRank) === null),
     [isExchange, ownRank],
   );
+
+  // Drop any competitor IDs from stale saved drafts so they can never be submitted.
+  useEffect(() => {
+    if (!data || !draft) return;
+    const compIds = data.items.filter((t) => t.siteType === 'competitor' && t.id in draft.selected).map((t) => t.id);
+    if (compIds.length === 0) return;
+    setDraft((d) => {
+      if (!d) return d;
+      const selected = { ...d.selected };
+      for (const cid of compIds) delete selected[cid];
+      return { ...d, selected };
+    });
+  }, [data, draft]);
 
   const toggle = (t: TargetView) =>
     update((d) => {
@@ -236,16 +249,23 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
       ) : (
         <div className="targets">
           {data.items.map((t) => {
-            const on = Boolean(draft && t.id in draft.selected);
+            const isCompetitor = t.siteType === 'competitor';
+            const on = Boolean(!isCompetitor && draft && t.id in draft.selected);
             const text = draft?.selected[t.id] ?? '';
             const pErr = on && isPaid ? priceError(text) : null;
-            const swapReason = isExchange ? exchangeIneligibleReason(t, ownRank) : null;
+            const swapReason = !isCompetitor && isExchange ? exchangeIneligibleReason(t, ownRank) : null;
             const disabled = (!t.contactAvailable || swapReason !== null) && !on;
             return (
               <article key={t.id} className={`target sel glass ${on ? 'picked' : ''}`}>
-                <label className="check" aria-label={`Include ${t.domain}`}>
-                  <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(t)} />
-                </label>
+                {isCompetitor ? (
+                  <span className="chip muted" style={{ flex: 'none' }} aria-label={`${t.domain} excluded: direct competitor`}>
+                    Direct competitor — excluded
+                  </span>
+                ) : (
+                  <label className="check" aria-label={`Include ${t.domain}`}>
+                    <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggle(t)} />
+                  </label>
+                )}
                 <div className="t-body">
                   <div className="t-domain">{t.domain}</div>
                   <div className="t-title" title={t.title}>{t.title}</div>
@@ -267,9 +287,8 @@ export default function TargetsPageRoute({ params }: { params: Promise<{ id: str
                     )}
                     {t.catalog?.acceptsExchange && <span className="chip accent">Swap-friendly</span>}
                     {t.catalog?.acceptsFree && <span className="chip accent">Open to pitches</span>}
-                    {t.acceptsGuestPosts === true && <span className="chip accent">Accepts guest posts</span>}
                   </div>
-                  {!t.contactAvailable && t.contactStatus !== 'pending' && <div className="hint">Can&apos;t select: no contact email found.</div>}
+                  {!isCompetitor && !t.contactAvailable && t.contactStatus !== 'pending' && <div className="hint">Can&apos;t select: no contact email found.</div>}
                   {swapReason && <div className="hint error">{swapReason}</div>}
                 </div>
                 {on && isPaid && (

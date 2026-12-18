@@ -86,6 +86,7 @@ export default function OperatorPage() {
   const [value, setValue] = useState('');
   const [note, setNote] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
+  const [sendingDealLink, setSendingDealLink] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -119,6 +120,33 @@ export default function OperatorPage() {
     } catch (e) {
       setNote(e instanceof ApiError ? e.message : 'Action failed.');
     }
+  }
+  async function sendDealLink(id: string) {
+    setNote(null);
+    setSendingDealLink(id);
+    try {
+      const res = await fetch(`/api/operator/orders/${encodeURIComponent(id)}/send-deal-link`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: { message?: string } } | null;
+      if (!res.ok) {
+        setNote(data?.error?.message ?? 'Could not send deal portal link.');
+      } else {
+        setNote('Deal portal link (Email #2) sent to publisher.');
+        try {
+          setMsgs((await opMessages(id)).messages);
+        } catch {
+          /* thread refresh is optional */
+        }
+      }
+    } catch {
+      setNote('Could not send deal portal link.');
+    }
+    setSendingDealLink(null);
   }
 
   if (loading) return <div className="col"><section className="card glass"><p className="sub">Loading…</p></section></div>;
@@ -154,6 +182,9 @@ export default function OperatorPage() {
                       onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))}
                     />
                     <button className="btn btn-primary" disabled={value === ''} onClick={() => void run(o.id, 'quote', { price: Number(value) * 100 })}>Send quote to customer</button>
+                    <button className="btn" disabled={sendingDealLink === o.id} onClick={() => void sendDealLink(o.id)}>
+                      {sendingDealLink === o.id ? 'Sending…' : 'Send deal portal link (Email #2)'}
+                    </button>
                     <button className="btn btn-ghost" onClick={() => void run(o.id, 'decline')}>Publisher declined</button>
                   </div>
                 )}

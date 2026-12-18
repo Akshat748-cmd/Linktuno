@@ -6,6 +6,12 @@ export interface RenderedEmail {
   html: string;
 }
 
+export interface RenderedPlainEmail {
+  subject: string;
+  text: string;
+  html?: string;
+}
+
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 /** Escapes HTML special characters in untrusted or dynamic strings before interpolation. */
@@ -187,6 +193,8 @@ export interface OutreachEmailInput {
   sampleUrls: readonly string[];
   anchorText?: string | null | undefined;
   articleBrief?: string | null | undefined;
+  senderName?: string | null | undefined;
+  includePortalLink?: boolean | undefined;
   replyUrl: string;
   unsubUrl: string;
   platformName: string;
@@ -198,62 +206,132 @@ function detailRow(label: string, valueHtml: string): string {
   return `<tr><td style="padding:6px 0;vertical-align:top;width:130px;font-size:12.5px;font-weight:600;color:#64748b;">${escapeHtml(label)}</td><td style="padding:6px 0;vertical-align:top;font-size:13.5px;line-height:20px;color:#0f172a;">${valueHtml}</td></tr>`;
 }
 
-export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
-  const { kind, site, targetDomain, targetUrl, exchangeUrls, pitchTopics, sampleUrls, anchorText, articleBrief, replyUrl, unsubUrl, platformName, platformAddress, supportEmail } = input;
+function outreachSubject(kind: OutreachEmailInput['kind'], site: string, targetDomain: string): string {
+  const raw =
+    kind === 'exchange'
+      ? `Content collaboration idea: ${site} & ${targetDomain}`
+      : kind === 'free'
+        ? `Article idea for ${targetDomain}`
+        : `Quick question about contributing to ${targetDomain}`;
+  return raw.slice(0, 200);
+}
 
-  let badge: string;
-  let title: string;
-  let subject: string;
-  let askText: string;
-  let askHtml: string;
+/** Cold Email #1: short, plain-text human opener with zero HTML shell and no portal link by default. */
+export function renderOutreachEmail(input: OutreachEmailInput): RenderedPlainEmail {
+  const {
+    kind,
+    site,
+    targetDomain,
+    targetUrl,
+    exchangeUrls,
+    pitchTopics,
+    sampleUrls,
+    senderName,
+    includePortalLink = false,
+    replyUrl,
+    unsubUrl,
+  } = input;
 
+  const subject = outreachSubject(kind, site, targetDomain);
+  const signer = senderName?.trim() || `Editorial team for ${site}`;
+
+  let askParagraph: string;
   if (kind === 'exchange') {
-    badge = 'Link Exchange Proposal';
-    title = `Link exchange with ${site}`;
-    subject = `Link exchange proposal: ${site} & ${targetDomain}`;
-    askText = `We would like to propose a peer link exchange: you link to the page below and ${site} links back to you from one of these verified pages:\n${exchangeUrls.map((u) => `- ${u}`).join('\n')}`;
-    askHtml = `We would love to propose a peer link exchange: you link to the reference page below on <strong>${escapeHtml(site)}</strong>, and in return we link back to ${escapeHtml(targetDomain)} from one of the verified pages listed below.`;
+    const offered = exchangeUrls.length > 0 ? exchangeUrls.slice(0, 2).join(' or ') : site;
+    askParagraph = `Would you be open to a content collaboration where we reference each other's guides? We could link back to ${targetDomain} from ${offered}. Let me know if that sounds useful and what your guidelines are.`;
   } else if (kind === 'free') {
-    badge = 'Guest Article Pitch';
-    title = `Guest article idea for ${targetDomain}`;
-    subject = `Editorial guest article pitch for ${targetDomain}`;
-    const topicsBlock = pitchTopics.map((t, i) => `${i + 1}. ${t}`).join('\n');
-    const samplesBlock = sampleUrls.length > 0 ? `\n\nWriting samples from ${site}:\n${sampleUrls.map((u) => `- ${u}`).join('\n')}` : '';
-    askText = `Would you be open to an original, practical guest article contributed for your readers? Proposed topic angles:\n${topicsBlock}${samplesBlock}`;
-    askHtml = `Would you be open to publishing an original, non-promotional guest article for your readers at <strong>${escapeHtml(targetDomain)}</strong>? Here are the proposed headlines prepared for your editorial team:`;
+    const topicsLine =
+      pitchTopics.length > 0
+        ? `A few topic ideas:\n${pitchTopics.slice(0, 3).map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n`
+        : '';
+    const sampleLine = sampleUrls.length > 0 ? `Recent sample: ${sampleUrls[0]}\n\n` : '';
+    askParagraph = `${topicsLine}${sampleLine}Would you be open to an original guest article for ${targetDomain}, and do you have editorial guidelines?`;
   } else {
-    badge = 'Sponsored Placement Enquiry';
-    title = `Placement enquiry for ${targetDomain}`;
-    subject = `Sponsored post enquiry for ${targetDomain}`;
-    askText = 'Do you accept sponsored posts or listicle placements? If so, what is your price for a placement that links to the page below?';
-    askHtml = `Do you accept sponsored guest posts or listicle placements on <strong>${escapeHtml(targetDomain)}</strong>? If so, we would love to know your rate for a placement referencing the page below.`;
+    askParagraph = `Do you accept contributed or sponsored articles on ${targetDomain}? If so, could you share your editorial guidelines and rate?`;
   }
-  subject = subject.slice(0, 200);
+
+  const lines = [
+    'Hi there,',
+    '',
+    `I'm reaching out from ${site} (${targetUrl}) — came across ${targetDomain} while reading up on our space.`,
+    '',
+    askParagraph,
+    ...(includePortalLink ? ['', `You can also share your rate or terms directly here: ${replyUrl}`] : []),
+    '',
+    `Best,\n${signer}`,
+    '',
+    `If you'd prefer not to receive emails about ${site}, just reply "no" or opt out: ${unsubUrl}`,
+  ];
+
+  return {
+    subject,
+    text: lines.join('\n'),
+  };
+}
+
+export type DealPortalEmailInput = Omit<OutreachEmailInput, 'includePortalLink'>;
+
+/** Email #2: sent after a publisher replies positively, sharing the signed Linktuno Escrow deal portal link. */
+export function renderDealPortalEmail(input: DealPortalEmailInput): RenderedEmail {
+  const {
+    kind,
+    site,
+    targetDomain,
+    targetUrl,
+    exchangeUrls,
+    pitchTopics,
+    sampleUrls,
+    anchorText,
+    articleBrief,
+    senderName,
+    replyUrl,
+    unsubUrl,
+    platformName,
+    platformAddress,
+    supportEmail,
+  } = input;
+
+  const subject = `Re: ${outreachSubject(kind, site, targetDomain)}`.slice(0, 200);
+  const signer = senderName?.trim() || `${platformName}, for ${site}`;
+  const isPaid = kind === 'paid';
+  const badge = isPaid ? 'Escrow Deal Portal' : kind === 'exchange' ? 'Collaboration Portal' : 'Editorial Portal';
+  const title = isPaid ? `Confirm your quote for ${site}` : `Confirm collaboration with ${site}`;
+
+  const escrowLine = isPaid
+    ? `We handle placements through ${platformName} Escrow (operated by Appic Softwares) so ${site} locks funds upfront before you publish. No bank or payment details are requested until escrow is funded.`
+    : `We coordinate briefs and live verification through ${platformName} so everything stays clear for both sides.`;
 
   const extraLines: string[] = [];
+  if (kind === 'exchange' && exchangeUrls.length > 0) {
+    extraLines.push(`Pages offered on ${site}:\n${exchangeUrls.map((u) => `- ${u}`).join('\n')}`);
+  }
+  if (kind === 'free' && pitchTopics.length > 0) {
+    extraLines.push(`Proposed topics:\n${pitchTopics.map((t, i) => `${i + 1}. ${t}`).join('\n')}`);
+  }
+  if (kind === 'free' && sampleUrls.length > 0) {
+    extraLines.push(`Writing samples:\n${sampleUrls.map((u) => `- ${u}`).join('\n')}`);
+  }
   if (anchorText?.trim()) extraLines.push(`Preferred anchor text: ${anchorText.trim()}`);
-  if (articleBrief?.trim()) extraLines.push(`Notes / brief: ${articleBrief.trim()}`);
-  const extraText = extraLines.length > 0 ? `\n${extraLines.join('\n')}` : '';
+  if (articleBrief?.trim()) extraLines.push(`Brief / notes: ${articleBrief.trim()}`);
 
   const text = [
-    'Hello,',
+    'Hi there,',
     '',
-    `I am writing on behalf of ${site} through ${platformName}. We found ${targetDomain} while looking for relevant sites in the same field.`,
+    `Thanks for getting back to us about ${targetDomain}.`,
     '',
-    askText,
+    escrowLine,
     '',
     `Reference page on ${site}: ${targetUrl}`,
-    ...(extraText ? [extraText.trim()] : []),
+    ...(extraLines.length > 0 ? ['', ...extraLines] : []),
     '',
-    `Respond in one click (send your rate, accept a swap/topic, or decline): ${replyUrl}`,
-    'Or simply reply to this email with your rate or conditions, or a short "no thanks".',
+    `Submit your quote or confirm terms here (no account needed): ${replyUrl}`,
     '',
-    `Thanks,\n${platformName}, for ${site}`,
+    `Best,\n${signer}`,
     '',
     '--',
     `${platformName} · ${platformAddress}`,
-    ...(supportEmail ? [`Questions about this email? ${supportEmail}`] : []),
-    `Not interested? Opt out here and we will not contact you again: ${unsubUrl}`,
+    ...(supportEmail ? [`Questions? ${supportEmail}`] : []),
+    `Prefer not to hear from us again? Opt out: ${unsubUrl}`,
   ].join('\n');
 
   const detailRows: string[] = [
@@ -281,12 +359,12 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
   }
 
   if (anchorText?.trim()) detailRows.push(detailRow('Preferred anchor', escapeHtml(anchorText.trim())));
-  if (articleBrief?.trim()) detailRows.push(detailRow('Notes / brief', escapeHtml(articleBrief.trim())));
+  if (articleBrief?.trim()) detailRows.push(detailRow('Brief / notes', escapeHtml(articleBrief.trim())));
 
   const bodyHtml = [
-    '<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Hello,</p>',
-    `<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">I am writing on behalf of <strong>${escapeHtml(site)}</strong> through ${escapeHtml(platformName)}. We found <strong>${escapeHtml(targetDomain)}</strong> while researching relevant sites in the same space.</p>`,
-    `<p style="margin:0 0 18px;font-size:15px;line-height:23px;color:#334155;">${askHtml}</p>`,
+    '<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Hi there,</p>',
+    `<p style="margin:0 0 12px;font-size:15px;line-height:23px;color:#334155;">Thanks for replying about <strong>${escapeHtml(targetDomain)}</strong>.</p>`,
+    `<p style="margin:0 0 18px;font-size:14px;line-height:22px;color:#334155;">${escapeHtml(escrowLine)}</p>`,
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">',
     `<tr><td style="padding:14px 16px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${detailRows.join('')}</table></td></tr>`,
     '</table>',
@@ -297,8 +375,8 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
     : '';
 
   const footerHtml = [
-    `<p style="margin:0 0 6px;">Sent by <strong>${escapeHtml(platformName)}</strong> on behalf of ${escapeHtml(site)} · ${escapeHtml(platformAddress)}</p>`,
-    `<p style="margin:0;">${supportLine}Not interested? <a href="${safeHttpUrl(unsubUrl)}" style="color:#475569;text-decoration:underline;">Opt out here</a> and we will not contact you again.</p>`,
+    `<p style="margin:0 0 6px;">Signed by ${escapeHtml(signer)} · ${escapeHtml(platformName)} (${escapeHtml(platformAddress)})</p>`,
+    `<p style="margin:0;">${supportLine}Prefer not to hear from us again? <a href="${safeHttpUrl(unsubUrl)}" style="color:#475569;text-decoration:underline;">Opt out here</a>.</p>`,
   ].join('');
 
   return {
@@ -307,12 +385,14 @@ export function renderOutreachEmail(input: OutreachEmailInput): RenderedEmail {
     html: renderShell({
       brandName: platformName,
       badge,
-      preheader: `${badge} from ${site} via ${platformName}.`,
+      preheader: `${title} via ${platformName} Escrow.`,
       title,
       bodyHtml,
-      ctaLabel: 'Respond in 1 Click →',
+      ctaLabel: isPaid ? 'Open Deal & Escrow Portal →' : 'Confirm Collaboration Terms →',
       ctaUrl: replyUrl,
-      ctaHint: 'Share your rate, accept the collaboration, or decline in 10 seconds — or simply reply directly to this email.',
+      ctaHint: isPaid
+        ? 'No account required. Buyer funds escrow upfront — payment details are only collected once escrow is funded.'
+        : 'No account required — review the brief and confirm terms in one click.',
       footerHtml,
     }),
   };

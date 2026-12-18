@@ -140,6 +140,15 @@ describe('extractKeywords', () => {
       await expect(extractKeywords(fakeLlm(bad), SITE)).rejects.toMatchObject({ code: 'INVALID_OUTPUT' });
     }
   });
+  it('prompts for editorial/publisher discovery queries rather than commercial agency keywords', async () => {
+    const llm = fakeLlm({ niche: 'yoga studio', keywords: ['yoga blog', 'yoga write for us', 'best yoga tools'] });
+    await extractKeywords(llm, SITE);
+    const sys = llm.calls[0]?.system ?? '';
+    expect(sys).toMatch(/write for us/i);
+    expect(sys).toMatch(/guest post/i);
+    expect(sys).toMatch(/magazine/i);
+    expect(sys).toMatch(/blog/i);
+  });
 });
 
 describe('classifySites', () => {

@@ -104,7 +104,21 @@ describe('SiteContactProvider', () => {
       '/write-for-us': page('<p>Send pitches to <a href="mailto:guest@blog.com">guest@blog.com</a></p>'),
     });
     const c = await new SiteContactProvider({ fetcher }).findContact('blog.com');
-    expect(c).toEqual({ email: 'guest@blog.com', source: 'contact_page', pageUrl: 'https://blog.com/write-for-us' });
+    expect(c).toEqual({ email: 'guest@blog.com', source: 'contact_page', pageUrl: 'https://blog.com/write-for-us', acceptsGuestPosts: true });
+  });
+
+  it('sets acceptsGuestPosts=false when contact comes only from non-editorial pages like /contact', async () => {
+    const { fetcher } = site({ '/contact': page('<p>info@company.com</p>') });
+    const c = await new SiteContactProvider({ fetcher }).findContact('company.com');
+    expect(c).toEqual({ email: 'info@company.com', source: 'contact_page', pageUrl: 'https://company.com/contact', acceptsGuestPosts: false });
+  });
+
+  it('recognises /guest-post, /contribute, /advertise, /media-kit, and /sponsored as editorial paths', async () => {
+    for (const editorialPath of ['/guest-post', '/contribute', '/advertise', '/media-kit', '/sponsored']) {
+      const { fetcher } = site({ [editorialPath]: page('<p>editor@pub.com</p>') });
+      const c = await new SiteContactProvider({ fetcher, paths: [editorialPath] }).findContact('pub.com');
+      expect(c).toMatchObject({ email: 'editor@pub.com', pageUrl: `https://pub.com${editorialPath}`, acceptsGuestPosts: true });
+    }
   });
 
   it('stops crawling as soon as a guest/editor mailbox on the own domain is found', async () => {

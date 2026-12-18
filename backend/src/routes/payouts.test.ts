@@ -35,14 +35,32 @@ describe.skipIf(!postgresAvailable())('manual publisher payouts (Postgres)', () 
     return { h, r, ops, orderId, sig: replySig(h.config.HASH_SECRET, orderId) };
   }
 
-  it('publisher saves details once from the signed link; they are encrypted; operator pays and a repeat is a no-op', async () => {
+  it('publisher saves details once from the signed link after escrow is funded; they are encrypted; operator pays and a repeat is a no-op', async () => {
     const w = await world();
     const pool = w.h.db!.pool;
     const pub = w.h.newClient();
 
     expect((await pub.post(`/api/outreach/payout/${w.orderId}/${'0'.repeat(32)}`, BANK)).statusCode).toBe(404);
     expect((await pub.post(`/api/outreach/payout/${w.orderId}/${w.sig}`, { method: 'bank', accountHolder: 'x' })).statusCode).toBe(400);
-    const card0 = (await pub.get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { domain: string; payoutOnFile: boolean };
+
+    // Before escrow is funded (matched/contacted/quoted): payoutOnFile is null and posting bank details is rejected (409).
+    const cardBeforeEscrow = (await pub.get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { domain: string; payoutOnFile: boolean | null };
+    expect(cardBeforeEscrow.payoutOnFile).toBeNull();
+    const blockedBeforeEscrow = await pub.post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK);
+    expect(blockedBeforeEscrow.statusCode).toBe(409);
+    expect(blockedBeforeEscrow.json()).toMatchObject({ error: { code: 'ESCROW_NOT_FUNDED' } });
+
+    // Fund buyer wallet, quote, and approve so escrow is held.
+    await w.r.user.post('/api/wallet/top-up', { amount: 500_000 });
+    await w.ops.post(`/api/operator/orders/${w.orderId}/contacted`, {});
+    await w.ops.post(`/api/operator/orders/${w.orderId}/quote`, { price: 100_000 });
+    // Still blocked on quoted (not yet funded).
+    expect(((await pub.get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { payoutOnFile: boolean | null }).payoutOnFile).toBeNull();
+    expect((await pub.post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK)).statusCode).toBe(409);
+
+    expect((await w.r.user.post(`/api/orders/${w.orderId}/approve`, {})).statusCode).toBe(200);
+
+    const card0 = (await pub.get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { domain: string; payoutOnFile: boolean | null };
     expect(card0.payoutOnFile).toBe(false);
     expect((await pub.post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK)).statusCode).toBe(200);
     // A leaked link cannot redirect the money: the second submit is refused.
@@ -77,13 +95,14 @@ describe.skipIf(!postgresAvailable())('manual publisher payouts (Postgres)', () 
     const w = await world();
     const pool = w.h.db!.pool;
     const domain = (await w.h.newClient().get(`/api/outreach/reply/${w.orderId}/${w.sig}`)).json() as { domain: string };
-    await w.h.newClient().post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK);
 
-    // Fund buyer, quote, approve, publish & verify via real ledger release transaction.
+    // Fund buyer, quote, approve, then collect payout details once escrow is held, then publish & verify.
     await w.r.user.post('/api/wallet/top-up', { amount: 500_000 });
     await w.ops.post(`/api/operator/orders/${w.orderId}/contacted`, {});
     await w.ops.post(`/api/operator/orders/${w.orderId}/quote`, { price: 100_000 });
+    expect((await w.h.newClient().post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK)).statusCode).toBe(409);
     await w.r.user.post(`/api/orders/${w.orderId}/approve`, {});
+    expect((await w.h.newClient().post(`/api/outreach/payout/${w.orderId}/${w.sig}`, BANK)).statusCode).toBe(200);
     await w.ops.post(`/api/operator/orders/${w.orderId}/published`, { liveUrl: 'https://pub.example/post' });
     await w.ops.post(`/api/operator/orders/${w.orderId}/verify`, {});
 

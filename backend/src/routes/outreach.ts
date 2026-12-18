@@ -14,6 +14,8 @@ const err = (code: string, message: string): ApiErrorBody => ({ error: { code, m
 const TOLERANCE_SEC = 300;
 const Reply = z.object({ id: z.string().min(1).max(200), to: z.string().min(3).max(500), from: z.string().min(3).max(500), subject: z.string().max(500).default(''), text: z.string().max(100_000).default('') });
 
+const PAYOUT_ALLOWED_STATUSES = new Set(['held', 'published', 'verified', 'released']);
+
 const PublisherReplyBody = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('quote'),
@@ -21,18 +23,21 @@ const PublisherReplyBody = z.discriminatedUnion('action', [
     turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
     alsoAcceptsExchange: z.boolean().optional(),
     alsoAcceptsFree: z.boolean().optional(),
+    catalogOptIn: z.boolean().optional(),
     notes: z.string().max(240).optional(),
   }),
   z.object({
     action: z.literal('accept_exchange'),
     exchangeWantUrl: z.string().url().max(500).optional(),
     turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
+    catalogOptIn: z.boolean().optional(),
     notes: z.string().max(240).optional(),
   }),
   z.object({
     action: z.literal('accept_free'),
     acceptedTopic: z.string().trim().min(6).max(160),
     turnaroundDays: z.number().int().min(1).max(90).nullable().optional(),
+    catalogOptIn: z.boolean().optional(),
     notes: z.string().max(240).optional(),
   }),
   z.object({ action: z.literal('mark_published'), liveUrl: z.string().url().max(2000) }),
@@ -95,10 +100,11 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     const view = await outreach.getReplyView(orderId);
     if (!view) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     reply.header('cache-control', 'no-store');
-    return { ...view, payoutOnFile: payouts ? await payouts.hasDetails(view.domain) : null };
+    const canShowPayout = PAYOUT_ALLOWED_STATUSES.has(view.status);
+    return { ...view, payoutOnFile: canShowPayout && payouts ? await payouts.hasDetails(view.domain) : null };
   });
 
-  // Publisher gives bank/PayPal details once, from the same signed link. Saved details cannot be overwritten from here.
+  // Publisher gives payout details once, strictly after the buyer funds escrow. Saved details cannot be overwritten from here.
   app.post('/api/outreach/payout/:orderId/:sig', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const { orderId, sig } = req.params as { orderId: string; sig: string };
     if (!payouts) return reply.code(404).send(err('NOT_FOUND', 'Not available.'));
@@ -109,6 +115,9 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     if (!body.success) return reply.code(400).send(err('BAD_INPUT', body.error.issues[0]?.message ?? 'Invalid payout details.'));
     const view = await outreach.getReplyView(orderId);
     if (!view) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    if (!PAYOUT_ALLOWED_STATUSES.has(view.status)) {
+      return reply.code(409).send(err('ESCROW_NOT_FUNDED', 'Payout details are only collected once the buyer has funded escrow.'));
+    }
     try {
       await payouts.saveFirst(view.domain, body.data);
       return { ok: true };
@@ -147,6 +156,37 @@ export function registerOutreachRoutes(app: FastifyInstance, deps: { auth: Auth;
     const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
     if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
     return { messages: await outreach.messages(id.data, true) };
+  });
+
+  // Operator sends Email #2 (signed deal/escrow portal link) once a publisher replies positively.
+  app.post('/api/operator/orders/:id/send-deal-link', async (req, reply) => {
+    const u = await resolveSessionUser(req, auth);
+    if (!u) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
+    if (!u.emailVerified || !config.OPERATOR_EMAILS.includes(u.email.toLowerCase())) {
+      return reply.code(403).send(err('FORBIDDEN', 'Operator access only.'));
+    }
+    const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+    if (!id.success) return reply.code(404).send(err('NOT_FOUND', 'Order not found.'));
+    try {
+      const result = await outreach.sendDealLink(id.data);
+      if (!result.sent) {
+        const code = result.reason === 'BAD_STATUS' ? 409 : 400;
+        const messages: Record<typeof result.reason, string> = {
+          SENDING_DISABLED: 'Outreach sending is disabled.',
+          NO_CONTACT: 'No publisher contact email found for this order.',
+          SUPPRESSED: 'This publisher email is suppressed (opted out or bounced).',
+          BAD_STATUS: 'Deal portal link can only be sent for matched, contacted, or quoted orders.',
+        };
+        return reply.code(code).send(err(result.reason, messages[result.reason]));
+      }
+      return { ok: true, messageId: result.messageId, replyUrl: result.replyUrl };
+    } catch (e) {
+      if (e instanceof OrderError) {
+        const code = e.code === 'NOT_FOUND' ? 404 : e.code === 'BAD_TRANSITION' ? 409 : 400;
+        return reply.code(code).send(err(e.code, e.message));
+      }
+      throw e;
+    }
   });
 
   // Inbound mail provider -> us. HMAC over the exact bytes, 5-minute window, idempotent by message id.

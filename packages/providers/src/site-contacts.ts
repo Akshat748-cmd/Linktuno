@@ -4,8 +4,31 @@ import { extractEmails, rankEmails } from './emails';
 import { RobotsRules } from './robots';
 import type { Contact, ContactProvider } from './types';
 
+declare module './types' {
+  interface Contact {
+    /** True when the discovered contact page (or a live fetched path) is an editorial/contributor URL. */
+    acceptsGuestPosts?: boolean;
+  }
+  interface TargetDetails {
+    /** Public page URL where the contact address was found. */
+    contactPageUrl?: string;
+  }
+}
+
 /** Pages that usually carry a contact address, most promising first. */
 export const CONTACT_PATHS = ['/write-for-us', '/contact', '/contact-us', '/guest-post', '/contribute', '/advertise', '/about', '/'];
+
+const EDITORIAL_CONTACT_PATH_RE = /\/(write-for-us|guest-post|contribute|advertise|media-kit|sponsored)(?:\/|$)/i;
+
+export function isEditorialContactPath(urlOrPath: string | undefined): boolean {
+  if (!urlOrPath) return false;
+  try {
+    const pathname = /^https?:\/\//i.test(urlOrPath) ? new URL(urlOrPath).pathname : urlOrPath;
+    return EDITORIAL_CONTACT_PATH_RE.test(pathname);
+  } catch {
+    return EDITORIAL_CONTACT_PATH_RE.test(urlOrPath);
+  }
+}
 
 export interface SiteContactOptions {
   fetcher: SafeFetcher;
@@ -40,7 +63,8 @@ export class SiteContactProvider implements ContactProvider {
       /* no robots.txt, or unreachable: continue, the page fetches below will fail the same way */
     }
 
-    const candidates: { email: string; page: string }[] = [];
+    const candidates: { email: string; page: string; editorial: boolean }[] = [];
+    let foundEditorialPath = false;
     let fetched = 0;
     for (const path of paths) {
       if (fetched >= maxPages || Date.now() - started > deadlineMs) break;
@@ -51,7 +75,9 @@ export class SiteContactProvider implements ContactProvider {
         const res = await fetcher(page, { acceptContentTypes: ['text/html', 'application/xhtml+xml'], timeoutMs: 8000 });
         if (res.status !== 200) continue;
         if (!sameRegistrableDomain(new URL(res.finalUrl).hostname, domain)) continue;
-        for (const email of extractEmails(res.text())) candidates.push({ email, page });
+        const editorial = isEditorialContactPath(path) || isEditorialContactPath(res.finalUrl);
+        if (editorial) foundEditorialPath = true;
+        for (const email of extractEmails(res.text())) candidates.push({ email, page, editorial });
       } catch (err) {
         if (err instanceof SafeFetchError && (err.code === 'SSRF_BLOCKED' || err.code === 'INVALID_URL')) return null;
         // timeouts, TLS and DNS problems: try the next page
@@ -63,8 +89,10 @@ export class SiteContactProvider implements ContactProvider {
     for (const email of rankEmails(candidates.map((c) => c.email), domain)) {
       const mailDomain = email.split('@')[1] as string;
       if (hasMx && !(await hasMx(mailDomain))) continue;
-      const page = candidates.find((c) => c.email === email)?.page;
-      return { email, source: 'contact_page', ...(page ? { pageUrl: page } : {}) };
+      const match = candidates.find((c) => c.email === email);
+      const page = match?.page;
+      const acceptsGuestPosts = Boolean(match?.editorial || isEditorialContactPath(page) || foundEditorialPath);
+      return { email, source: 'contact_page', ...(page ? { pageUrl: page } : {}), acceptsGuestPosts };
     }
     return null;
   }

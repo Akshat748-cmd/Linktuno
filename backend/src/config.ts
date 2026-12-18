@@ -111,6 +111,8 @@ const EnvSchema = z.object({
   SENDING_DOMAIN: z.string().default('linktuno.example'),
   /** mock = record only (tests), smtp = SMTP_URL, brevo = Brevo HTTPS API, resend = Resend HTTPS API, none = outreach disabled. */
   EMAIL_PROVIDER: z.enum(['mock', 'smtp', 'brevo', 'resend', 'none']).default('mock'),
+  /** Escape hatch: allow cold outreach via transactional ESPs (Resend/Brevo). Default false to prevent account suspension. */
+  ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH: z.enum(['true', 'false']).default('false'),
   DAILY_SEND_CAP: z.coerce.number().int().min(1).default(50),
   /** No recipient is emailed by anyone more than once per this many days. */
   RECIPIENT_COOLDOWN_DAYS: z.coerce.number().int().min(0).default(7),

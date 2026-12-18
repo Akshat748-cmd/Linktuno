@@ -93,33 +93,57 @@ export class DisabledEmailProvider implements EmailProvider {
 }
 
 /**
+ * Guards transactional ESPs (Resend, Brevo) against cold outreach, which violates their terms and risks account
+ * suspension. Permits self-testing only when `DEV_OUTREACH_TO` matches `msg.to`.
+ */
+export class TransactionalEspOutreachGuard implements EmailProvider {
+  constructor(
+    private readonly providerName: 'resend' | 'brevo',
+    private readonly inner: EmailProvider,
+    private readonly devOutreachTo?: string,
+  ) {}
+
+  async send(msg: OutboundEmail, opts: { idempotencyKey: string }): Promise<{ messageId: string }> {
+    const allowedTo = this.devOutreachTo?.trim().toLowerCase();
+    if (allowedTo && msg.to.trim().toLowerCase() === allowedTo) {
+      return this.inner.send(msg, opts);
+    }
+    throw new Error(
+      `Cold outreach via transactional ESP (${this.providerName}) is blocked to prevent account suspension. Set DEV_OUTREACH_TO for self-testing or switch outreach to a dedicated mailbox.`,
+    );
+  }
+}
+
+/**
  * EMAIL_PROVIDER:
  * - none => disabled
- * - resend => Resend HTTPS API (requires RESEND_API_KEY)
- * - brevo => Brevo HTTPS API (requires BREVO_API_KEY)
- * - smtp => HTTPS API automatically when RESEND_API_KEY or BREVO_API_KEY is set, otherwise SMTP_URL (Mailpit in dev)
+ * - resend => Resend HTTPS API (requires RESEND_API_KEY; guarded against cold outreach unless DEV_OUTREACH_TO matches or ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH=true)
+ * - brevo => Brevo HTTPS API (requires BREVO_API_KEY; guarded against cold outreach unless DEV_OUTREACH_TO matches or ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH=true)
+ * - smtp => SMTP_URL only (never hijacked by RESEND_API_KEY or BREVO_API_KEY)
  * - mock => providers package recording sender
  */
 export function createEmailProvider(
-  config: Pick<Config, 'EMAIL_PROVIDER' | 'SMTP_URL' | 'MAIL_FROM' | 'OUTREACH_FROM'> & {
-    BREVO_API_KEY?: string | undefined;
-    RESEND_API_KEY?: string | undefined;
-  },
+  config: Pick<Config, 'EMAIL_PROVIDER' | 'SMTP_URL' | 'MAIL_FROM' | 'OUTREACH_FROM'> &
+    Partial<Pick<Config, 'BREVO_API_KEY' | 'RESEND_API_KEY' | 'DEV_OUTREACH_TO' | 'ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH'>>,
   providers: Providers,
 ): EmailProvider {
   const from = config.OUTREACH_FROM ?? config.MAIL_FROM;
   if (config.EMAIL_PROVIDER === 'none') return new DisabledEmailProvider();
   if (config.EMAIL_PROVIDER === 'resend') {
     if (!config.RESEND_API_KEY) throw new Error('EMAIL_PROVIDER=resend needs RESEND_API_KEY');
-    return new ResendApiEmailProvider(config.RESEND_API_KEY, from);
+    const provider = new ResendApiEmailProvider(config.RESEND_API_KEY, from);
+    return config.ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH === 'true'
+      ? provider
+      : new TransactionalEspOutreachGuard('resend', provider, config.DEV_OUTREACH_TO);
   }
   if (config.EMAIL_PROVIDER === 'brevo') {
     if (!config.BREVO_API_KEY) throw new Error('EMAIL_PROVIDER=brevo needs BREVO_API_KEY');
-    return new BrevoApiEmailProvider(config.BREVO_API_KEY, from);
+    const provider = new BrevoApiEmailProvider(config.BREVO_API_KEY, from);
+    return config.ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH === 'true'
+      ? provider
+      : new TransactionalEspOutreachGuard('brevo', provider, config.DEV_OUTREACH_TO);
   }
   if (config.EMAIL_PROVIDER === 'smtp') {
-    if (config.RESEND_API_KEY) return new ResendApiEmailProvider(config.RESEND_API_KEY, from);
-    if (config.BREVO_API_KEY) return new BrevoApiEmailProvider(config.BREVO_API_KEY, from);
     if (!config.SMTP_URL) throw new Error('EMAIL_PROVIDER=smtp needs SMTP_URL');
     return new SmtpEmailProvider(config.SMTP_URL, from);
   }

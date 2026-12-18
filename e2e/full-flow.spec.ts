@@ -80,14 +80,16 @@ test('managed marketplace: request quotes → quote → approve (hold) → publi
   await expect(page.getByRole('heading', { name: /Industries these sites work in/ })).toBeVisible();
   await page.getByRole('button', { name: 'Request quotes' }).click();
 
-  // 4. Orders: one per site; the platform emailed each publisher on the customer's behalf
+  // 4. Orders: one per site; plain-text human Email #1 sent with sender's real name and zero portal links
   await expect(page).toHaveURL(/\/orders$/);
   await expect(page.locator('a.o-row')).toHaveCount(picked);
-  await expect.poll(async () => (await mails()).filter((m) => /enquiry/i.test(m.Subject)).length, { timeout: 30_000 }).toBe(picked);
-  const enquiry = (await mails()).find((m) => /enquiry/i.test(m.Subject))!;
+  await expect.poll(async () => (await mails()).filter((m) => /contributing to/i.test(m.Subject)).length, { timeout: 30_000 }).toBe(picked);
+  const enquiry = (await mails()).find((m) => /contributing to/i.test(m.Subject))!;
   const body = (await text(enquiry.ID)).Text;
-  expect(body).toContain(`on behalf of ${site}`);
+  expect(body).toContain(site);
+  expect(body).toContain('Asha Rao');
   expect(body).toMatch(/opt out/i);
+  expect(body).not.toMatch(/\/p\//);
 
   // 5. Operator (separate browser) enters the publisher's quote for the first order
   const opsCtx = await browser.newContext();
@@ -131,16 +133,18 @@ test('managed marketplace: request quotes → quote → approve (hold) → publi
   await page.goto('/orders');
   await expect(page.getByText('Held for active orders').locator('xpath=following-sibling::dd[1]')).toContainText('0.00');
 
-  // 9. Publisher payouts (manual): every publisher adds bank details from their own reply link; operator then records the payout
+  // 9. Publisher payouts (manual): approved publisher adds bank details from their escrow-funded link; operator then records the payout
+  await expect.poll(async () => (await mails()).filter((x) => /Escrow funded/i.test(x.Subject)).length, { timeout: 30_000 }).toBeGreaterThan(0);
   const links: string[] = [];
-  for (const m of (await mails()).filter((x) => /enquiry/i.test(x.Subject))) {
+  for (const m of (await mails()).filter((x) => /Escrow funded/i.test(x.Subject))) {
     const l = (await text(m.ID)).Text.match(/https?:\/\/\S+\/p\/\S+/);
     if (l) links.push(l[0]);
   }
-  expect(links.length).toBe(picked);
+  expect(links.length).toBeGreaterThan(0);
   for (const l of links) {
     const pub = await browser.newPage();
     await pub.goto(l);
+    await pub.getByRole('button', { name: /Bank transfer/i }).click();
     await pub.getByLabel('Account holder name').fill('E2E Publisher');
     await pub.getByLabel('Bank name').fill('Test Bank');
     await pub.getByLabel('Account number').fill('123456789012');

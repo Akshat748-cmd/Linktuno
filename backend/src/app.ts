@@ -208,7 +208,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     });
     const paymentProvider = createPaymentProvider(config);
     const ledger = new PgLedgerRepo(pool);
-    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, campaigns, email: trackedEmailProvider, mailer, config, log: app.log });
+    const outreach = new OutreachService({ pool, orders, catalog, analyses: store, accounts, campaigns, email: trackedEmailProvider, mailer, config, log: app.log });
     const paymentService = paymentProvider
       ? new PaymentService(
           pool,

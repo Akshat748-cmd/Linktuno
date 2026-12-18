@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config';
-import { BrevoApiEmailProvider, ResendApiEmailProvider, createEmailProvider } from './email-provider';
+import {
+  BrevoApiEmailProvider,
+  ResendApiEmailProvider,
+  SmtpEmailProvider,
+  TransactionalEspOutreachGuard,
+  createEmailProvider,
+} from './email-provider';
 import { BrevoApiMailer, ResendApiMailer, createConfiguredMailer, parseMailbox } from './mailer';
 
 const prod = {
@@ -62,7 +68,7 @@ describe('Brevo HTTPS API mailers', () => {
     await expect(new BrevoApiMailer('bad', 'Linktuno <a@b.c>', fetchErr).send({ to: 'u@e.com', subject: 's', text: 't' })).rejects.toThrow(/401/);
   });
 
-  it('BrevoApiEmailProvider sends outreach via HTTPS and createEmailProvider prefers BREVO_API_KEY', async () => {
+  it('BrevoApiEmailProvider sends outreach via HTTPS and createEmailProvider guards brevo without hijacking smtp', async () => {
     const bodies: unknown[] = [];
     const fetchOk = vi.fn(async (_url: string, init: RequestInit = {}) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -94,13 +100,20 @@ describe('Brevo HTTPS API mailers', () => {
 
     expect(() => loadConfig({ ...prod, EMAIL_PROVIDER: 'brevo' })).toThrow(/BREVO_API_KEY/);
     const brevoCfg = loadConfig({ ...prod, EMAIL_PROVIDER: 'brevo', BREVO_API_KEY: 'xkeysib-123' });
-    expect(createEmailProvider(brevoCfg, {} as never)).toBeInstanceOf(BrevoApiEmailProvider);
+    expect(createEmailProvider(brevoCfg, {} as never)).toBeInstanceOf(TransactionalEspOutreachGuard);
+    const brevoAllowedCfg = loadConfig({
+      ...prod,
+      EMAIL_PROVIDER: 'brevo',
+      BREVO_API_KEY: 'xkeysib-123',
+      ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH: 'true',
+    });
+    expect(createEmailProvider(brevoAllowedCfg, {} as never)).toBeInstanceOf(BrevoApiEmailProvider);
 
     const smtpWithKey = createEmailProvider(
       { EMAIL_PROVIDER: 'smtp', SMTP_URL: 'smtp://x:y@smtp-relay.brevo.com:587', BREVO_API_KEY: 'xkeysib-123', MAIL_FROM: 'a@b.c', OUTREACH_FROM: undefined },
       {} as never,
     );
-    expect(smtpWithKey).toBeInstanceOf(BrevoApiEmailProvider);
+    expect(smtpWithKey).toBeInstanceOf(SmtpEmailProvider);
   });
 });
 
@@ -129,7 +142,7 @@ describe('Resend HTTPS API mailers', () => {
     await expect(new ResendApiMailer('re_bad', 'a@b.c', fetchErr).send({ to: 'u@e.com', subject: 's', text: 't' })).rejects.toThrow(/403/);
   });
 
-  it('ResendApiEmailProvider sends outreach via HTTPS and createEmailProvider/createConfiguredMailer prefer RESEND_API_KEY', async () => {
+  it('ResendApiEmailProvider sends outreach via HTTPS, createConfiguredMailer uses Resend, and smtp is never hijacked', async () => {
     const bodies: unknown[] = [];
     const fetchOk = vi.fn(async (_url: string, init: RequestInit = {}) => {
       bodies.push(JSON.parse(String(init.body)));
@@ -161,13 +174,111 @@ describe('Resend HTTPS API mailers', () => {
 
     expect(() => loadConfig({ ...prod, EMAIL_PROVIDER: 'resend' })).toThrow(/RESEND_API_KEY/);
     const resendCfg = loadConfig({ ...prod, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_123' });
-    expect(createEmailProvider(resendCfg, {} as never)).toBeInstanceOf(ResendApiEmailProvider);
+    expect(createEmailProvider(resendCfg, {} as never)).toBeInstanceOf(TransactionalEspOutreachGuard);
     expect(createConfiguredMailer(resendCfg)).toBeInstanceOf(ResendApiMailer);
 
     const smtpWithResend = createEmailProvider(
       { EMAIL_PROVIDER: 'smtp', SMTP_URL: 'smtp://localhost:1025', RESEND_API_KEY: 're_123', BREVO_API_KEY: 'xkeysib', MAIL_FROM: 'a@b.c', OUTREACH_FROM: undefined },
       {} as never,
     );
-    expect(smtpWithResend).toBeInstanceOf(ResendApiEmailProvider);
+    expect(smtpWithResend).toBeInstanceOf(SmtpEmailProvider);
+  });
+});
+
+describe('TransactionalEspOutreachGuard', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const sampleMsg = (to: string) => ({
+    to,
+    replyTo: 'linktuno.app+order-1@gmail.com',
+    subject: 'Sponsored post enquiry',
+    text: 'Hello',
+    headers: {},
+  });
+
+  it('blocks EMAIL_PROVIDER=resend for external recipients by default without calling Resend API', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const cfg = loadConfig({ ...prod, EMAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_123' });
+    const provider = createEmailProvider(cfg, {} as never);
+
+    await expect(provider.send(sampleMsg('editor@site.com'), { idempotencyKey: 'k1' })).rejects.toThrow(
+      /Cold outreach via transactional ESP \(resend\) is blocked to prevent account suspension/,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows EMAIL_PROVIDER=resend when DEV_OUTREACH_TO matches msg.to and blocks other recipients', async () => {
+    const fetchOk = vi.fn(async () => new Response(JSON.stringify({ id: 're_self_1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchOk);
+
+    const provider = createEmailProvider(
+      {
+        EMAIL_PROVIDER: 'resend',
+        RESEND_API_KEY: 're_123',
+        SMTP_URL: undefined,
+        MAIL_FROM: 'Linktuno <no-reply@linktuno.example>',
+        OUTREACH_FROM: undefined,
+        DEV_OUTREACH_TO: 'tester@linktuno.example',
+        ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH: 'false',
+      },
+      {} as never,
+    );
+
+    const res = await provider.send(sampleMsg(' Tester@Linktuno.Example '), { idempotencyKey: 'k2' });
+    expect(res.messageId).toBe('re_self_1');
+    expect(fetchOk).toHaveBeenCalledTimes(1);
+
+    await expect(provider.send(sampleMsg('editor@site.com'), { idempotencyKey: 'k3' })).rejects.toThrow(
+      /Cold outreach via transactional ESP \(resend\) is blocked/,
+    );
+    expect(fetchOk).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows EMAIL_PROVIDER=resend when ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH=true', async () => {
+    const fetchOk = vi.fn(async () => new Response(JSON.stringify({ id: 're_override_1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchOk);
+
+    const cfg = loadConfig({
+      ...prod,
+      EMAIL_PROVIDER: 'resend',
+      RESEND_API_KEY: 're_123',
+      ALLOW_TRANSACTIONAL_ESP_COLD_OUTREACH: 'true',
+    });
+    const provider = createEmailProvider(cfg, {} as never);
+    expect(provider).toBeInstanceOf(ResendApiEmailProvider);
+
+    const res = await provider.send(sampleMsg('editor@site.com'), { idempotencyKey: 'k4' });
+    expect(res.messageId).toBe('re_override_1');
+    expect(fetchOk).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks EMAIL_PROVIDER=brevo for external recipients by default and allows matching DEV_OUTREACH_TO', async () => {
+    const fetchOk = vi.fn(async () => new Response(JSON.stringify({ messageId: '<brevo-self-1>' }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchOk);
+
+    const provider = createEmailProvider(
+      {
+        EMAIL_PROVIDER: 'brevo',
+        BREVO_API_KEY: 'xkeysib-123',
+        SMTP_URL: undefined,
+        MAIL_FROM: 'Linktuno <no-reply@linktuno.example>',
+        OUTREACH_FROM: undefined,
+        DEV_OUTREACH_TO: 'tester@linktuno.example',
+      },
+      {} as never,
+    );
+
+    await expect(provider.send(sampleMsg('editor@site.com'), { idempotencyKey: 'k5' })).rejects.toThrow(
+      /Cold outreach via transactional ESP \(brevo\) is blocked/,
+    );
+    expect(fetchOk).not.toHaveBeenCalled();
+
+    const res = await provider.send(sampleMsg('tester@linktuno.example'), { idempotencyKey: 'k6' });
+    expect(res.messageId).toBe('<brevo-self-1>');
+    expect(fetchOk).toHaveBeenCalledTimes(1);
   });
 });

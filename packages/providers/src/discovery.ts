@@ -124,15 +124,15 @@ export function detectSiteType(
     return 'directory';
   }
   if (
+    /\b(hire\s+developers|software\s+development|app\s+development|web\s+development|development\s+company|development\s+services|software\s+company|digital\s+agency|consulting|it\s+services|custom\s+software|solutions?|get\s+a\s+quote|book\s+a\s+demo|platform|app\s+builder|website\s+builder|pricing|free\s+trial|sign\s+up|turn\s+an?\s+idea\s+into)\b/.test(t)
+  ) {
+    return 'competitor';
+  }
+  if (
     /\b(blog|journal|weekly|daily|digest|times|press|news|post|notes|magazine|stories|insights|advice|how-tos?|resource|guide|guides|tutorial|tutorials|handbook|editorial|articles?)\b/.test(t) ||
     /(blog|journal|review|weekly|notes|digest|press|guide|post|daily|times)/.test(d)
   ) {
     return 'blog';
-  }
-  if (
-    /\b(platform|software\s+company|development\s+company|development\s+services|it\s+services|app\s+builder|website\s+builder|pricing|book\s+a\s+demo|free\s+trial|sign\s+up|hire\s+developers|turn\s+an?\s+idea\s+into|solutions?\s+for)\b/.test(t)
-  ) {
-    return 'competitor';
   }
   return 'other';
 }

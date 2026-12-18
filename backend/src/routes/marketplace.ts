@@ -177,6 +177,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
     if (!isValidHttpUrl(body.data.targetUrl)) {
       return reply.code(400).send(err('BAD_INPUT', 'Enter a valid http(s) URL for the page you want linked.'));
     }
+    for (const rawTarget of chosen) {
+      const t = rawTarget as NonNullable<typeof rawTarget>;
+      const siteType = t.details?.siteType ?? detectSiteType(t.domain, t.title);
+      if (siteType === 'competitor') {
+        return reply.code(400).send(err('BAD_INPUT', `Direct competitors (${t.domain}) cannot be selected for outreach.`));
+      }
+    }
     if (body.data.kind === 'exchange') {
       if (body.data.exchangeUrls.length === 0 || !body.data.exchangeUrls.every(isValidHttpUrl)) {
         return reply.code(400).send(err('BAD_INPUT', 'For a link exchange, offer 1-3 valid http(s) page URLs.'));
@@ -194,10 +201,6 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
       }
       for (const rawTarget of chosen) {
         const t = rawTarget as NonNullable<typeof rawTarget>;
-        const siteType = t.details?.siteType ?? detectSiteType(t.domain, t.title);
-        if (siteType === 'competitor') {
-          return reply.code(400).send(err('BAD_INPUT', `Direct competitors (${t.domain}) cannot be selected for a link exchange.`));
-        }
         const tRank = typeof t.metrics['rank'] === 'number' ? t.metrics['rank'] : null;
         if (tRank !== null && typeof ownRank === 'number' && tRank - ownRank > MAX_EXCHANGE_RANK_GAP) {
           return reply.code(400).send(

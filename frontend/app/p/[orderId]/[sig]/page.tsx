@@ -1,7 +1,7 @@
 'use client';
 
 import { use, useEffect, useState, type FormEvent } from 'react';
-import { Alert, Check } from '../../../../components/Icons';
+import { Alert, Check, Lock } from '../../../../components/Icons';
 import {
   ApiError,
   getPublisherReplyCard,
@@ -10,9 +10,11 @@ import {
   type PublisherReplyCardView,
 } from '../../../../lib/api';
 
+const ESCROW_FUNDED_STATUSES = new Set(['held', 'published', 'verified', 'released']);
+
 function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; onFile: boolean }) {
   const [saved, setSaved] = useState(onFile);
-  const [method, setMethod] = useState<'bank' | 'paypal'>('bank');
+  const [method, setMethod] = useState<'paypal' | 'bank'>('paypal');
   const [f, setF] = useState({ accountHolder: '', bankName: '', accountNumber: '', routingCode: '', country: '', paypalEmail: '', pan: '', gstin: '' });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -22,17 +24,20 @@ function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; on
     e.preventDefault();
     setBusy(true);
     setErr(null);
-    const tax = {
-      ...(f.pan.trim() ? { pan: f.pan.trim().toUpperCase() } : {}),
-      ...(f.gstin.trim() ? { gstin: f.gstin.trim().toUpperCase() } : {}),
-    };
+    const tax =
+      method === 'bank'
+        ? {
+            ...(f.pan.trim() ? { pan: f.pan.trim().toUpperCase() } : {}),
+            ...(f.gstin.trim() ? { gstin: f.gstin.trim().toUpperCase() } : {}),
+          }
+        : {};
     try {
       await savePublisherPayout(
         orderId,
         sig,
         method === 'bank'
           ? { method, accountHolder: f.accountHolder, bankName: f.bankName, accountNumber: f.accountNumber, routingCode: f.routingCode, country: f.country, ...tax }
-          : { method, paypalEmail: f.paypalEmail, ...tax },
+          : { method, paypalEmail: f.paypalEmail },
       );
       setSaved(true);
     } catch (x) {
@@ -51,26 +56,26 @@ function PayoutCard({ orderId, sig, onFile }: { orderId: string; sig: string; on
   }
   return (
     <section className="card glass" style={{ marginTop: 16 }}>
-      <h2>Where should we send your payment?</h2>
-      <p className="sub">Add your bank or PayPal details once. They are stored encrypted and released only after the 7-day link verification cooling period.</p>
+      <h2>Where should we send your escrow payout?</h2>
+      <p className="sub">Funds are locked in escrow. Add your PayPal / Wise email or bank details once — stored encrypted and released after the 7-day link verification cooling period.</p>
       <form onSubmit={save}>
         <div className="seg" role="group" aria-label="Payout method" style={{ marginBottom: 12 }}>
-          <button type="button" className={method === 'bank' ? 'on' : ''} aria-pressed={method === 'bank'} onClick={() => setMethod('bank')}>Bank account</button>
-          <button type="button" className={method === 'paypal' ? 'on' : ''} aria-pressed={method === 'paypal'} onClick={() => setMethod('paypal')}>PayPal</button>
+          <button type="button" className={method === 'paypal' ? 'on' : ''} aria-pressed={method === 'paypal'} onClick={() => setMethod('paypal')}>PayPal / Wise</button>
+          <button type="button" className={method === 'bank' ? 'on' : ''} aria-pressed={method === 'bank'} onClick={() => setMethod('bank')}>Bank transfer (India / International)</button>
         </div>
-        {method === 'bank' ? (
+        {method === 'paypal' ? (
+          <label className="field"><span>PayPal or Wise email</span><input required type="email" placeholder="payouts@yoursite.com" value={f.paypalEmail} onChange={set('paypalEmail')} /></label>
+        ) : (
           <>
             <label className="field"><span>Account holder name</span><input required value={f.accountHolder} onChange={set('accountHolder')} /></label>
             <label className="field"><span>Bank name</span><input required value={f.bankName} onChange={set('bankName')} /></label>
             <label className="field"><span>Account number</span><input required inputMode="numeric" value={f.accountNumber} onChange={set('accountNumber')} /></label>
             <label className="field"><span>IFSC or SWIFT/BIC code</span><input required value={f.routingCode} onChange={set('routingCode')} /></label>
             <label className="field"><span>Country</span><input required value={f.country} onChange={set('country')} /></label>
+            <label className="field"><span>PAN (optional, India TDS compliance)</span><input maxLength={10} placeholder="ABCDE1234F" value={f.pan} onChange={set('pan')} /></label>
+            <label className="field"><span>GSTIN (optional, GST registered publishers)</span><input maxLength={15} placeholder="22ABCDE1234F1Z5" value={f.gstin} onChange={set('gstin')} /></label>
           </>
-        ) : (
-          <label className="field"><span>PayPal email</span><input required type="email" value={f.paypalEmail} onChange={set('paypalEmail')} /></label>
         )}
-        <label className="field"><span>PAN (optional, India TDS compliance)</span><input maxLength={10} placeholder="ABCDE1234F" value={f.pan} onChange={set('pan')} /></label>
-        <label className="field"><span>GSTIN (optional, GST registered publishers)</span><input maxLength={15} placeholder="22ABCDE1234F1Z5" value={f.gstin} onChange={set('gstin')} /></label>
         {err && <div className="hint error" role="alert" style={{ margin: '10px 0' }}>{err}</div>}
         <button className="btn btn-primary" disabled={busy}>Save payout details</button>
       </form>
@@ -87,6 +92,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
 
   const [price, setPrice] = useState('');
   const [turnaround, setTurnaround] = useState('5');
+  const [catalogOptIn, setCatalogOptIn] = useState(false);
   const [alsoExchange, setAlsoExchange] = useState(false);
   const [alsoFree, setAlsoFree] = useState(false);
   const [exchangeWantUrl, setExchangeWantUrl] = useState('');
@@ -136,11 +142,14 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
         action: 'quote',
         priceMinor: Math.round(num * 100),
         turnaroundDays: days && Number.isFinite(days) ? days : null,
-        alsoAcceptsExchange: alsoExchange,
-        alsoAcceptsFree: alsoFree,
+        catalogOptIn,
+        alsoAcceptsExchange: catalogOptIn && alsoExchange,
+        alsoAcceptsFree: catalogOptIn && alsoFree,
         ...(notes.trim() ? { notes: notes.trim() } : {}),
       },
-      'Your quote has been sent and saved to the Linktuno publisher catalog.',
+      catalogOptIn
+        ? 'Your quote has been sent and your site has been listed in the Linktuno publisher directory.'
+        : 'Your quote has been sent to the buyer.',
     );
   }
 
@@ -164,6 +173,9 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
     );
   }
 
+  const canCollectPayout =
+    ESCROW_FUNDED_STATUSES.has(card.status) && card.payoutOnFile !== null && card.payoutOnFile !== undefined;
+
   if (doneMessage) {
     return (
       <div className="col">
@@ -172,7 +184,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
           <h2>Response recorded</h2>
           <p className="sub">{doneMessage}</p>
         </section>
-        {card.payoutOnFile !== null && card.payoutOnFile !== undefined && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile} />}
+        {canCollectPayout && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile!} />}
       </div>
     );
   }
@@ -183,15 +195,32 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
   return (
     <div className="col">
       <div className="res-head">
-        <span className="chip accent">Publisher reply card</span>
+        <span className="chip accent">Publisher deal portal</span>
         <span className="chip">{card.domain}</span>
       </div>
       <h1 className="res-title">
         Collaboration request from <span className="grad-text">{card.customerDomain}</span>
       </h1>
       <p className="res-sub">
-        Respond in one click — no account required. Your preferences are remembered so future buyers see your rate or collaboration rules directly.
+        Respond in one click — no account required. Your details are used only for this request unless you explicitly opt in to our directory.
       </p>
+
+      <section
+        className="card glass"
+        role="note"
+        aria-label="Escrow protection notice"
+        style={{ marginBottom: 16, display: 'flex', gap: 12, alignItems: 'flex-start', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+      >
+        <div style={{ color: 'var(--lagoon, #059669)', flexShrink: 0, marginTop: 2 }}>
+          <Lock width={20} height={20} />
+        </div>
+        <div>
+          <strong style={{ display: 'block', marginBottom: 4 }}>Protected by Linktuno Escrow (Appic Softwares)</strong>
+          <p className="sub" style={{ margin: 0 }}>
+            Buyer locks funds upfront before you publish. No bank or payment details are requested until funds are secured in escrow.
+          </p>
+        </div>
+      </section>
 
       <section className="card glass" style={{ marginBottom: 16 }}>
         <h2>Request details</h2>
@@ -323,14 +352,22 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
                     disabled={busy}
                   />
                 </label>
-                <label className="check" style={{ marginBottom: 8 }}>
-                  <input type="checkbox" checked={alsoExchange} onChange={(e) => setAlsoExchange(e.target.checked)} disabled={busy} />
-                  <span>Also open to peer link exchanges in our catalog</span>
+                <label className="check" style={{ marginBottom: catalogOptIn ? 8 : 16 }}>
+                  <input type="checkbox" checked={catalogOptIn} onChange={(e) => setCatalogOptIn(e.target.checked)} disabled={busy} />
+                  <span>List my site in Linktuno&apos;s verified publisher directory for future paid requests</span>
                 </label>
-                <label className="check" style={{ marginBottom: 16 }}>
-                  <input type="checkbox" checked={alsoFree} onChange={(e) => setAlsoFree(e.target.checked)} disabled={busy} />
-                  <span>Also open to free high-quality guest articles</span>
-                </label>
+                {catalogOptIn && (
+                  <>
+                    <label className="check" style={{ marginBottom: 8 }}>
+                      <input type="checkbox" checked={alsoExchange} onChange={(e) => setAlsoExchange(e.target.checked)} disabled={busy} />
+                      <span>Also open to peer link exchanges in our directory</span>
+                    </label>
+                    <label className="check" style={{ marginBottom: 16 }}>
+                      <input type="checkbox" checked={alsoFree} onChange={(e) => setAlsoFree(e.target.checked)} disabled={busy} />
+                      <span>Also open to free high-quality guest articles</span>
+                    </label>
+                  </>
+                )}
                 <button type="submit" className="btn btn-primary btn-lg" style={{ width: '100%' }} disabled={busy}>
                   {busy ? 'Sending…' : 'Send quote'}
                 </button>
@@ -359,6 +396,10 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
                   disabled={busy}
                 />
               </label>
+              <label className="check" style={{ marginBottom: 16 }}>
+                <input type="checkbox" checked={catalogOptIn} onChange={(e) => setCatalogOptIn(e.target.checked)} disabled={busy} />
+                <span>List my site in Linktuno&apos;s verified publisher directory for future paid requests</span>
+              </label>
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
@@ -368,6 +409,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
                   void send(
                     {
                       action: 'accept_exchange',
+                      catalogOptIn,
                       ...(exchangeWantUrl.trim() ? { exchangeWantUrl: exchangeWantUrl.trim() } : {}),
                       ...(notes.trim() ? { notes: notes.trim() } : {}),
                     },
@@ -411,6 +453,10 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
                   disabled={busy}
                 />
               </label>
+              <label className="check" style={{ marginBottom: 16 }}>
+                <input type="checkbox" checked={catalogOptIn} onChange={(e) => setCatalogOptIn(e.target.checked)} disabled={busy} />
+                <span>List my site in Linktuno&apos;s verified publisher directory for future paid requests</span>
+              </label>
               <button
                 type="button"
                 className="btn btn-primary btn-lg"
@@ -421,6 +467,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
                     {
                       action: 'accept_free',
                       acceptedTopic: selectedTopic.trim(),
+                      catalogOptIn,
                       ...(notes.trim() ? { notes: notes.trim() } : {}),
                     },
                     'Topic approved! The author has been notified to prepare the draft.',
@@ -454,7 +501,7 @@ export default function PublisherReplyPage({ params }: { params: Promise<{ order
           </div>
         </>
       )}
-      {card.payoutOnFile !== null && card.payoutOnFile !== undefined && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile} />}
+      {canCollectPayout && <PayoutCard orderId={orderId} sig={sig} onFile={card.payoutOnFile!} />}
     </div>
   );
 }

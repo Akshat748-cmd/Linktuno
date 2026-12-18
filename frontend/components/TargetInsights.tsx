@@ -8,7 +8,7 @@ export const SITE_TYPE_LABELS: Record<SiteTypeValue, string> = {
   blog: 'Blog',
   directory: 'Directory',
   competitor: 'Competitor',
-  other: 'Publication',
+  other: 'Website (unverified)',
 };
 
 export function formatContactLabel(t: Pick<TargetView, 'contactAvailable' | 'contactMask' | 'contactSource' | 'contactStatus'>): string {
@@ -68,11 +68,13 @@ export function TargetInsights({
   const hiddenKw = Math.max(0, (target.rankingKeywordsTotal ?? kws.length) - kws.length);
   const shown = all ? kws : kws.slice(0, limit);
   const industries = showIndustries ? target.industries : [];
-  if (kws.length === 0 && industries.length === 0) return null;
+  const acceptsGuestPosts = target.acceptsGuestPosts === true;
+  if (kws.length === 0 && industries.length === 0 && !acceptsGuestPosts) return null;
   return (
     <div className="insights">
-      {industries.length > 0 && (
-        <div className="industry-row" aria-label="Industries this site works in">
+      {(industries.length > 0 || acceptsGuestPosts) && (
+        <div className="industry-row" aria-label={industries.length > 0 ? 'Industries and editorial signals' : 'Editorial signals'}>
+          {acceptsGuestPosts && <span className="chip accent">Accepts guest posts</span>}
           {industries.map((i) => <span key={i.id} className="chip accent">{i.label}</span>)}
         </div>
       )}

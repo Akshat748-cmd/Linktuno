@@ -1,6 +1,6 @@
 import type { SafeFetcher } from '@linktuno/net';
 import { describe, expect, it } from 'vitest';
-import { rankCandidates, type RankedSite } from './discovery';
+import { detectSiteType, rankCandidates, type RankedSite } from './discovery';
 import { SiteProfiler } from './site-profile';
 
 const fetcherFor = (pages: Record<string, { status?: number; body: string }>): SafeFetcher => async (url) => {
@@ -45,6 +45,38 @@ describe('SiteProfiler', () => {
     expect(p?.industries).not.toContain('healthcare');
     expect(p?.industries).not.toContain('banking');
     expect(p?.industries).not.toContain('travel');
+  });
+
+  it('flags commercial service agencies via body/nav signals while leaving editorial blogs false', async () => {
+    const agencyPage = `<html><head><title>S-PRO | Engineering Insights</title></head><body>
+      <header><nav><a>Our Services</a><a>Hire Developers</a><a>Get a Quote</a></nav></header>
+      <h1>Custom Software for Growing Teams</h1>
+      <p>Book a demo with our engineering specialists.</p>
+    </body></html>`;
+    const agencyProfile = await new SiteProfiler({
+      fetcher: fetcherFor({ '/': { body: agencyPage }, '/robots.txt': { status: 404, body: '' } }),
+    }).profile('s-pro.example');
+    expect(agencyProfile?.isAgency).toBe(true);
+
+    const blogPage = `<html><head><title>Dev Weekly | Software Architecture Journal</title></head><body>
+      <header><nav><a>Articles</a><a>Write for Us</a><a>Newsletter</a></nav></header>
+      <h1>Deep Dives on Distributed Systems</h1>
+      <p>Weekly essays and practical benchmarks from independent engineers.</p>
+    </body></html>`;
+    const blogProfile = await new SiteProfiler({
+      fetcher: fetcherFor({ '/': { body: blogPage }, '/robots.txt': { status: 404, body: '' } }),
+    }).profile('devweekly.example');
+    expect(blogProfile?.isAgency).toBe(false);
+  });
+});
+
+describe('detectSiteType agency precedence', () => {
+  it('classifies agencies as competitor even when title includes blog/insights words', () => {
+    expect(detectSiteType('s-pro.io', 'S-PRO | Software Development & IT Consulting | Insights')).toBe('competitor');
+    expect(detectSiteType('acme.dev', 'Acme Digital Agency — Custom Software Blog')).toBe('competitor');
+    expect(detectSiteType('hiredev.co', 'Hire Developers & App Development Solutions')).toBe('competitor');
+    expect(detectSiteType('roundup.example', '10 Best Software Development Tools Compared')).toBe('listicle');
+    expect(detectSiteType('devnotes.example', 'Engineering Blog & Tutorials')).toBe('blog');
   });
 });
 

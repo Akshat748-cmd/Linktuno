@@ -185,4 +185,38 @@ describe.skipIf(!postgresAvailable())('marketplace API (Postgres)', () => {
     expect(blocked.statusCode).toBe(400);
     expect(blocked.json().error.message).toMatch(/Authority gap is too wide/);
   });
+
+  it('hard-blocks direct competitor targets across paid, free, and exchange orders', async () => {
+    const w = await world();
+    const targetId = w.r.contactIds[0]!;
+    const pool = (w.h.db as NonNullable<typeof w.h.db>).pool;
+    await pool.query(
+      "update targets set details = jsonb_set(coalesce(details, '{}'::jsonb), '{siteType}', '\"competitor\"'::jsonb, true) where id = $1",
+      [targetId],
+    );
+    const base = { analysisId: w.r.analysisId, targetIds: [targetId], targetUrl: 'https://mysite.com/landing' };
+
+    const paid = await w.r.user.post('/api/orders', { ...base, kind: 'paid' });
+    expect(paid.statusCode).toBe(400);
+    expect(paid.json().error.code).toBe('BAD_INPUT');
+    expect(paid.json().error.message).toMatch(/Direct competitors \(.+\) cannot be selected for outreach\./);
+
+    const free = await w.r.user.post('/api/orders', {
+      ...base,
+      kind: 'free',
+      pitchTopics: ['Practical cloud IAM checklist for engineering teams'],
+    });
+    expect(free.statusCode).toBe(400);
+    expect(free.json().error.code).toBe('BAD_INPUT');
+    expect(free.json().error.message).toMatch(/Direct competitors \(.+\) cannot be selected for outreach\./);
+
+    const exchange = await w.r.user.post('/api/orders', {
+      ...base,
+      kind: 'exchange',
+      exchangeUrls: ['https://mysite.com/blog/a'],
+    });
+    expect(exchange.statusCode).toBe(400);
+    expect(exchange.json().error.code).toBe('BAD_INPUT');
+    expect(exchange.json().error.message).toMatch(/Direct competitors \(.+\) cannot be selected for outreach\./);
+  });
 });
