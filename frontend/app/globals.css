@@ -382,3 +382,132 @@ button, input { font: inherit; color: inherit; }
 .upgrade-card h3 { margin: 0; font-size: 1.1rem; }
 .upgrade-card p { margin: 0; max-width: 46ch; }
 .kw-more { font-size: 0.85rem; }
+
+/* ───────── Upgraded sidebar + payments & settings ───────── */
+.sidebar { overflow-y: auto; }
+.side-section { margin-top: 14px; }
+.side-section .side-nav { margin-top: 4px; }
+.side-section-label {
+  padding: 0 12px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.side-badge {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--blue);
+  color: #fff;
+}
+.side-escrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  margin-bottom: 6px;
+  border-radius: 12px;
+  background: var(--ok-bg);
+  border: 1px solid #a9e8c4;
+  color: var(--ok-fg);
+  font-size: 13px;
+  font-weight: 600;
+  transition: filter 0.15s;
+}
+.side-escrow:hover { filter: brightness(0.97); }
+.side-escrow-val { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+.side-user-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 4px 2px;
+}
+.side-user-row .side-user { flex: 1; min-width: 0; padding: 4px 6px; }
+.side-avatar-wrap { position: relative; flex: none; display: inline-flex; }
+.side-verified-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #16a34a;
+  border: 2px solid #fff;
+}
+.side-user-meta { display: flex; flex-direction: column; min-width: 0; }
+.side-user-sub { font-size: 11.5px; color: var(--faint); line-height: 1.2; }
+.side-logout {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.side-logout:hover { background: var(--tint); color: var(--danger); }
+
+.pay-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.stat-card { padding: 18px 20px; margin-top: 0 !important; }
+.stat-label { font-size: 13px; color: var(--muted); font-weight: 550; }
+.stat-val {
+  margin-top: 6px;
+  font-size: clamp(1.35rem, 2.6vw, 1.7rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.two-col .card { margin-top: 0; }
+
+.tx-row { flex-wrap: wrap; }
+.tx-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tx-actions .btn { height: 32px; padding: 0 12px; font-size: 13px; }
+
+.receipt-modal { max-width: 540px; }
+.receipt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-right: 36px; }
+.receipt-table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 14px; }
+.receipt-table th, .receipt-table td { padding: 9px 4px; border-bottom: 1px solid var(--stroke-soft); text-align: left; }
+.receipt-table th { color: var(--muted); font-weight: 600; font-size: 12.5px; }
+.receipt-table tfoot td { border-bottom: 0; border-top: 1.5px solid var(--stroke); font-weight: 700; padding-top: 10px; }
+
+@media (max-width: 760px) {
+  .two-col { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  .pay-stats { grid-template-columns: 1fr; }
+}
+
+@media print {
+  .sidebar, .shell-toggle, .shell-scrim, .site-footer, .aurora, .no-print { display: none !important; }
+  .shell { display: block !important; }
+  .shell-main, .page { padding: 0 !important; min-height: 0 !important; }
+  .scrim { position: static !important; background: #fff !important; padding: 0 !important; display: block !important; }
+  .receipt-modal { box-shadow: none !important; border: 1px solid #cbd5e1 !important; max-width: 100% !important; background: #fff !important; }
+}

@@ -99,6 +99,7 @@ export function toOrderView(o: Order) {
     total: o.total,
     liveUrl: o.liveUrl,
     targetUrl: o.targetUrl,
+    createdAt: o.createdAt,
   };
 }
 

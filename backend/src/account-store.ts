@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 export interface Profile {
   senderName: string | null;
   senderAddress: string | null;
+  plan?: 'free' | 'pro';
 }
 
 export interface UserDomain {
@@ -43,7 +44,7 @@ export class InMemoryAccountStore implements AccountStore {
   private suspended = new Set<string>();
 
   async getProfile(userId: string): Promise<Profile> {
-    return { ...(this.profiles.get(userId) ?? { senderName: null, senderAddress: null }) };
+    return { plan: 'free', ...(this.profiles.get(userId) ?? { senderName: null, senderAddress: null }) };
   }
   async updateProfile(userId: string, patch: Partial<Profile>): Promise<Profile> {
     const next = { ...(await this.getProfile(userId)), ...patch };

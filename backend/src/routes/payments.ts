@@ -68,6 +68,13 @@ export function registerPaymentRoutes(app: FastifyInstance, deps: PaymentRouteDe
     }
   });
 
+  app.get('/api/payments', async (req, reply) => {
+    const u = await resolveSessionUser(req, auth);
+    if (!u) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));
+    reply.header('cache-control', 'no-store');
+    return { payments: await payments.listForUser(u.id) };
+  });
+
   app.get<{ Params: { id: string } }>('/api/payments/:id', async (req, reply) => {
     const u = await resolveSessionUser(req, auth);
     if (!u) return reply.code(401).send(err('UNAUTHORIZED', 'Please log in.'));

@@ -15,6 +15,21 @@ export interface Payment {
   status: 'created' | 'succeeded' | 'failed' | 'refunded';
 }
 
+export interface PaymentSummary {
+  id: string;
+  orderId: string | null;
+  orderDomain: string | null;
+  orderStatus: string | null;
+  publisherPrice: number | null;
+  fee: number | null;
+  provider: string;
+  providerRef: string | null;
+  amount: number;
+  currency: LedgerCurrency;
+  status: Payment['status'];
+  createdAt: string;
+}
+
 interface Row {
   id: string;
   user_id: string;
@@ -109,6 +124,46 @@ export class PaymentService {
     const row = r.rows[0];
     if (!row || (userId && row.user_id !== userId)) throw new PaymentError('NOT_FOUND', 'Payment not found');
     return toPayment(row);
+  }
+
+  async listForUser(userId: string, limit = 100): Promise<PaymentSummary[]> {
+    const r = await this.pool.query<{
+      id: string;
+      order_id: string | null;
+      order_domain: string | null;
+      order_status: string | null;
+      publisher_price: string | null;
+      fee: string | null;
+      provider: string;
+      provider_ref: string | null;
+      amount: string;
+      currency: LedgerCurrency;
+      status: Payment['status'];
+      created_at: Date | string;
+    }>(
+      `select p.id, p.order_id, p.provider, p.provider_ref, p.amount, p.currency, p.status, p.created_at,
+              o.domain as order_domain, o.status as order_status, o.publisher_price, o.fee
+       from payments p
+       left join orders o on o.id = p.order_id
+       where p.user_id = $1
+       order by p.created_at desc
+       limit $2`,
+      [userId, limit],
+    );
+    return r.rows.map((row) => ({
+      id: row.id,
+      orderId: row.order_id,
+      orderDomain: row.order_domain,
+      orderStatus: row.order_status,
+      publisherPrice: row.publisher_price === null ? null : Number(row.publisher_price),
+      fee: row.fee === null ? null : Number(row.fee),
+      provider: row.provider,
+      providerRef: row.provider_ref,
+      amount: Number(row.amount),
+      currency: row.currency,
+      status: row.status,
+      createdAt: new Date(row.created_at).toISOString(),
+    }));
   }
 
   /** Server-side capture after a buyer returns from approval (e.g. PayPal). Idempotent if already succeeded. */

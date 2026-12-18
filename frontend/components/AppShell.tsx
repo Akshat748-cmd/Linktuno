@@ -3,24 +3,60 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
-import { resendVerification } from '../lib/api';
+import { listOrders, opListOrders, resendVerification, type OrderView } from '../lib/api';
+import { money } from '../lib/orders-ui';
 import { useAuth } from './AuthModal';
 import { Footer } from './Footer';
-import { Grid, LinkIcon, Lock, Menu, Plus, Receipt } from './Icons';
+import { CreditCard, Grid, HelpCircle, LinkIcon, Lock, LogOut, Menu, Plus, Receipt, ShieldCheck, Sliders, Sparkle } from './Icons';
 import { Nav } from './Nav';
 
-const LINKS = [
-  { href: '/dashboard', label: 'Dashboard', Icon: Grid },
-  { href: '/orders', label: 'Orders', Icon: Receipt },
-];
+interface SidebarCounts {
+  pendingQuotes: number;
+  operatorPending: number;
+  heldTotal: number;
+  heldCurrency: OrderView['currency'];
+}
 
-/** Signed-out visitors get a slim top bar; signed-in users get a ChatGPT-style sidebar with their workspace links. */
+const EMPTY_COUNTS: SidebarCounts = { pendingQuotes: 0, operatorPending: 0, heldTotal: 0, heldCurrency: 'USD' };
+
+/** Signed-out visitors get a slim top bar; signed-in users get a structured SaaS sidebar. */
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [resent, setResent] = useState(false);
+  const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
+
   useEffect(() => setOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (!user) {
+      setCounts(EMPTY_COUNTS);
+      return;
+    }
+    let cancelled = false;
+    const loadCounts = async () => {
+      const [ordersRes, opRes] = await Promise.all([
+        listOrders().catch(() => null),
+        user.isOperator ? opListOrders().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      const myOrders = ordersRes?.orders ?? [];
+      const activeEscrow = myOrders.filter(
+        (o) => o.kind === 'paid' && (o.status === 'held' || o.status === 'published' || o.status === 'verified') && (o.total ?? 0) > 0,
+      );
+      setCounts({
+        pendingQuotes: myOrders.filter((o) => o.status === 'quoted').length,
+        heldTotal: activeEscrow.reduce((sum, o) => sum + (o.total ?? 0), 0),
+        heldCurrency: activeEscrow[0]?.currency ?? myOrders[0]?.currency ?? 'USD',
+        operatorPending: (opRes?.orders ?? []).filter((o) => o.status === 'matched' || o.status === 'published').length,
+      });
+    };
+    void loadCounts();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.isOperator, pathname]);
 
   if (!user) {
     return (
@@ -44,19 +80,59 @@ export function AppShell({ children }: { children: ReactNode }) {
           Linktuno
         </Link>
         <Link href="/" className="side-new"><Plus width={18} height={18} /> New analysis</Link>
-        <nav className="side-nav">
-          {LINKS.map(({ href, label, Icon }) => (
-            <Link key={href} href={href} className={`side-link${pathname.startsWith(href) ? ' active' : ''}`}>
-              <Icon width={18} height={18} /> {label}
+
+        <div className="side-section">
+          <div className="side-section-label">Workspace</div>
+          <nav className="side-nav" aria-label="Workspace">
+            <Link href="/dashboard" className={`side-link${pathname.startsWith('/dashboard') ? ' active' : ''}`}>
+              <Grid width={18} height={18} />
+              <span>Dashboard</span>
             </Link>
-          ))}
-          {user.isOperator && (
-            <Link href="/operator" className={`side-link${pathname.startsWith('/operator') ? ' active' : ''}`}>
-              <Lock width={18} height={18} /> Operator
+            <Link href="/orders" className={`side-link${pathname.startsWith('/orders') ? ' active' : ''}`}>
+              <Receipt width={18} height={18} />
+              <span>Orders</span>
+              {counts.pendingQuotes > 0 && <span className="side-badge">{counts.pendingQuotes}</span>}
+            </Link>
+            <Link href="/payments" className={`side-link${pathname.startsWith('/payments') ? ' active' : ''}`}>
+              <CreditCard width={18} height={18} />
+              <span>Payments</span>
+            </Link>
+          </nav>
+        </div>
+
+        <div className="side-section">
+          <div className="side-section-label">Account</div>
+          <nav className="side-nav" aria-label="Account">
+            <Link href="/settings" className={`side-link${pathname.startsWith('/settings') ? ' active' : ''}`}>
+              <Sliders width={18} height={18} />
+              <span>Settings</span>
+            </Link>
+            {user.isOperator && (
+              <Link href="/operator" className={`side-link${pathname.startsWith('/operator') ? ' active' : ''}`}>
+                <Lock width={18} height={18} />
+                <span>Operator</span>
+                {counts.operatorPending > 0 && <span className="side-badge">{counts.operatorPending}</span>}
+              </Link>
+            )}
+            <Link href="/upgrade" className={`side-link${pathname.startsWith('/upgrade') ? ' active' : ''}`}>
+              <Sparkle width={18} height={18} />
+              <span>Upgrade plan</span>
+            </Link>
+          </nav>
+        </div>
+
+        <div className="side-foot">
+          {counts.heldTotal > 0 && (
+            <Link href="/payments" className="side-escrow" title="Active funds protected in Linktuno escrow">
+              <ShieldCheck width={16} height={16} />
+              <span className="side-escrow-label">In escrow</span>
+              <span className="side-escrow-val">{money(counts.heldTotal, counts.heldCurrency)}</span>
             </Link>
           )}
-        </nav>
-        <div className="side-foot">
+          <Link href="/refunds" className={`side-link${pathname.startsWith('/refunds') ? ' active' : ''}`}>
+            <HelpCircle width={18} height={18} />
+            <span>Help &amp; refunds</span>
+          </Link>
           {!user.emailVerified && (
             <button
               className="side-link"
@@ -66,10 +142,28 @@ export function AppShell({ children }: { children: ReactNode }) {
               {resent ? 'Verification sent' : 'Verify email'}
             </button>
           )}
-          <button className="side-link" onClick={() => void logout()}>Log out</button>
-          <div className="side-user" title={user.email}>
-            <span className="side-avatar" aria-hidden="true">{user.email[0]}</span>
-            <span className="side-email">{user.email}</span>
+          <div className="side-user-row">
+            <div className="side-user" title={user.email}>
+              <span className="side-avatar-wrap" aria-hidden="true">
+                <span className="side-avatar">{user.email[0]}</span>
+                {user.emailVerified && <span className="side-verified-dot" />}
+              </span>
+              <div className="side-user-meta">
+                <span className="side-email">{user.email}</span>
+                <span className="side-user-sub">
+                  {user.isOperator ? 'Operator' : user.emailVerified ? 'Verified account' : 'Email unverified'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="side-logout"
+              aria-label="Log out"
+              title="Log out"
+              onClick={() => void logout()}
+            >
+              <LogOut width={17} height={17} />
+            </button>
           </div>
         </div>
       </aside>

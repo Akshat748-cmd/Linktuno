@@ -202,6 +202,21 @@ export interface OrderView {
   articleBrief: string | null;
   liveUrl: string | null;
   targetUrl: string | null;
+  createdAt?: string;
+}
+export interface PaymentHistoryItem {
+  id: string;
+  orderId: string | null;
+  orderDomain: string | null;
+  orderStatus: string | null;
+  publisherPrice: number | null;
+  fee: number | null;
+  provider: string;
+  providerRef: string | null;
+  amount: number;
+  currency: 'INR' | 'USD';
+  status: 'created' | 'succeeded' | 'failed' | 'refunded';
+  createdAt: string;
 }
 export interface OrderEventView { from: OrderStatus | null; to: OrderStatus; actor: string; note: string | null; at: string }
 export interface WalletView { currency: 'INR' | 'USD'; available: number; held: number; demoTopUp: boolean; checkout: boolean; perOrderCheckout?: boolean; allowCustomOutreachEmail?: boolean; minTopUp: number; maxTopUp: number }
@@ -244,6 +259,7 @@ export const getTopicIdeas = (analysisId: string) =>
   request<{ topics: string[] }>(`/api/analyses/${analysisId}/topic-ideas`, json({}));
 
 export const getWallet = () => request<WalletView>('/api/wallet');
+export const listPayments = () => request<{ payments: PaymentHistoryItem[] }>('/api/payments');
 export const topUpWallet = (amount: number) => request<{ available: number }>('/api/wallet/top-up', json({ amount }));
 export const startCheckout = (amount: number) => request<{ paymentId: string; checkoutUrl: string }>('/api/wallet/checkout', json({ amount }));
 export const getPayment = (id: string) => request<{ id: string; status: 'created' | 'succeeded' | 'failed' | 'refunded'; amount: number; currency: 'INR' | 'USD'; provider: string }>(`/api/payments/${id}`);

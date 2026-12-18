@@ -9,10 +9,15 @@ export class PgAccountStore implements AccountStore {
 
   async getProfile(userId: string): Promise<Profile> {
     const [row] = await this.db
-      .select({ senderName: users.senderName, senderAddress: users.senderAddress })
+      .select({ senderName: users.senderName, senderAddress: users.senderAddress, plan: users.plan })
       .from(users)
       .where(eq(users.id, userId));
-    return row ?? { senderName: null, senderAddress: null };
+    if (!row) return { senderName: null, senderAddress: null, plan: 'free' };
+    return {
+      senderName: row.senderName,
+      senderAddress: row.senderAddress,
+      plan: row.plan === 'pro' ? 'pro' : 'free',
+    };
   }
 
   async updateProfile(userId: string, patch: Partial<Profile>): Promise<Profile> {

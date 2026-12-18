@@ -242,4 +242,21 @@ describe.skipIf(!postgresAvailable())('wallet top-up via payment provider (Postg
     // Second refund call is a safe no-op
     expect(await svc.refundOrderPayment(orderId)).toEqual({ refunded: false });
   });
+
+  it('GET /api/payments requires login and returns only the signed-in user payments with order details', async () => {
+    const w = await world({ PAYMENT_PROVIDER: 'mock' });
+    expect((await w.h.newClient().get('/api/payments')).statusCode).toBe(401);
+
+    const co = (await w.r.user.post('/api/wallet/checkout', { amount: 100_000 })).json() as { paymentId: string };
+    await w.r.user.post(`/api/payments/${co.paymentId}/mock-complete`, {});
+
+    const other = await w.h.signup('other@example.com');
+    const mine = (await w.r.user.get('/api/payments')).json() as { payments: Array<{ id: string; amount: number; status: string; createdAt: string }> };
+    expect(mine.payments).toHaveLength(1);
+    expect(mine.payments[0]).toMatchObject({ id: co.paymentId, amount: 100_000, status: 'succeeded' });
+    expect(typeof mine.payments[0]?.createdAt).toBe('string');
+
+    const theirs = (await other.get('/api/payments')).json() as { payments: unknown[] };
+    expect(theirs.payments).toEqual([]);
+  });
 });

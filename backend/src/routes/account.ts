@@ -39,6 +39,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       senderName: p.senderName,
       senderAddress: p.senderAddress,
       profileComplete: Boolean(p.senderName && p.senderAddress),
+      plan: p.plan === 'pro' ? 'pro' : 'free',
     };
   };
 

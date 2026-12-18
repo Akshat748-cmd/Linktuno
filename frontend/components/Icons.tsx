@@ -84,3 +84,35 @@ export const Menu = (p: P) => (
     <path d="M4 7h16M4 12h16M4 17h16" />
   </svg>
 );
+export const CreditCard = (p: P) => (
+  <svg {...base} {...p}>
+    <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+    <path d="M2.5 10h19M6.5 14.5h4" />
+  </svg>
+);
+export const Sliders = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
+    <path d="M1 14h6M9 8h6M17 16h6" />
+  </svg>
+);
+export const HelpCircle = (p: P) => (
+  <svg {...base} {...p}>
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="M9.5 9.5a2.6 2.6 0 0 1 5 1c0 1.8-2.5 2.2-2.5 3.5" />
+    <path d="M12 17.5h.01" />
+  </svg>
+);
+export const ShieldCheck = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M12 3 4.5 6v6c0 4.8 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.7 7.5-9.5V6L12 3Z" />
+    <path d="m9 12 2 2 4-4" />
+  </svg>
+);
+export const LogOut = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <path d="M16 17l5-5-5-5" />
+    <path d="M21 12H9" />
+  </svg>
+);

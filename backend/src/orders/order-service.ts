@@ -29,6 +29,7 @@ export interface Order {
   anchorText: string | null;
   articleBrief: string | null;
   contactEmailOverride: string | null;
+  createdAt?: string;
 }
 
 export class OrderError extends Error {
@@ -46,6 +47,7 @@ interface Row {
   pitch_topics?: unknown; sample_urls?: unknown; accepted_topic?: string | null;
   anchor_text?: string | null; article_brief?: string | null;
   contact_email_override?: string | null;
+  created_at?: Date | string;
 }
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((u): u is string => typeof u === 'string') : []);
 const toOrder = (r: Row): Order => ({
@@ -62,6 +64,7 @@ const toOrder = (r: Row): Order => ({
   anchorText: r.anchor_text ?? null,
   articleBrief: r.article_brief ?? null,
   contactEmailOverride: r.contact_email_override ?? null,
+  createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
 });
 
 export interface LinkCheckOptions {

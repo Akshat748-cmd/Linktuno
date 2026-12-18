@@ -172,6 +172,7 @@ export interface ProfileView {
   senderAddress: string | null;
   /** Name and postal address are both set (required to send). */
   profileComplete: boolean;
+  plan?: 'free' | 'pro';
 }
 
 export interface DomainView {
