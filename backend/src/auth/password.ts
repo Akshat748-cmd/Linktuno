@@ -1,11 +1,11 @@
 import { randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 
 /**
- * scrypt at OWASP-recommended cost (N=2^17, r=8, p=1 ~ 128 MiB). Parameters are embedded in the hash,
- * so they can be raised later and old hashes keep verifying.
+ * scrypt at N=2^15, r=8, p=1 (~32 MiB) so password hashing fits comfortably within 512 MB cloud containers.
+ * Parameters are embedded in the hash, so existing hashes (e.g. N=2^17) keep verifying cleanly.
  * Format: scrypt$N$r$p$saltHex$hashHex
  */
-const N = 2 ** 17;
+const N = 2 ** 15;
 const R = 8;
 const P = 1;
 const KEYLEN = 64;

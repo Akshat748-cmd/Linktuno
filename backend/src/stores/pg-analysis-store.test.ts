@@ -130,7 +130,7 @@ describe.skipIf(!postgresAvailable())('Postgres integration', () => {
     const pool = (h.db as NonNullable<typeof h.db>).pool;
     await h.signup('hash@example.com', 'a-very-secret-pass');
     const { rows } = await pool.query<{ password: string }>("select password from accounts where provider_id = 'credential'");
-    expect(rows[0]?.password).toMatch(/^scrypt\$131072\$8\$1\$/);
+    expect(rows[0]?.password).toMatch(/^scrypt\$32768\$8\$1\$/);
     expect(rows[0]?.password).not.toContain('a-very-secret-pass');
   });
 

@@ -14,7 +14,7 @@ function pathOf(url: string): string {
 describe('password hashing', () => {
   it('uses scrypt with embedded cost parameters and verifies correctly', async () => {
     const hash = await hashPassword('correct horse battery staple');
-    expect(hash).toMatch(/^scrypt\$131072\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+    expect(hash).toMatch(/^scrypt\$32768\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
     expect(await verifyPassword({ hash, password: 'correct horse battery staple' })).toBe(true);
     expect(await verifyPassword({ hash, password: 'wrong' })).toBe(false);
     expect(await verifyPassword({ hash: 'garbage', password: 'x' })).toBe(false);
@@ -201,5 +201,22 @@ describe.each(KINDS)('auth [%s]', (kind) => {
 
     const anonGoodTok = await h.newClient().post('/api/analyses', { url: 'example.com', captchaToken: 'good-token' });
     expect(anonGoodTok.statusCode).toBe(201);
+  });
+
+  it('signup still succeeds and logs in cleanly even when sending the verification email fails transiently', async () => {
+    const failingMailer = {
+      async send() {
+        throw new Error('SMTP connection timed out');
+      },
+    };
+    const h = await setup(kind, { deps: { mailer: failingMailer } });
+    const c = h.newClient();
+    const res = await c.post('/api/auth/sign-up/email', { email: 'resilient@example.com', password: 'password123', name: 'Resilient' });
+    expect(res.statusCode).toBe(200);
+    expect((await c.get('/api/auth/me')).json().user).toMatchObject({ email: 'resilient@example.com', emailVerified: false });
+
+    const c2 = h.newClient();
+    const loginRes = await c2.post('/api/auth/sign-in/email', { email: 'resilient@example.com', password: 'password123' });
+    expect(loginRes.statusCode).toBe(200);
   });
 });

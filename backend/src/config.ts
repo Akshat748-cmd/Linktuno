@@ -71,8 +71,9 @@ const EnvSchema = z.object({
   QUEUE_BACKOFF_MS: z.coerce.number().int().min(1).default(2000),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).default(5),
 
-  // Email (transactional: verification + password reset). Empty SMTP_URL = log links to the console.
+  // Email (transactional: verification + password reset). Empty SMTP_URL/BREVO_API_KEY = log links to the console.
   SMTP_URL: optionalString,
+  BREVO_API_KEY: optionalString,
   MAIL_FROM: z.string().default('Linktuno <no-reply@linktuno.example>'),
   /** Sender of the outreach emails sent to publishers. Unset = MAIL_FROM. Use a separate, authenticated domain in production. */
   OUTREACH_FROM: optionalString,
@@ -107,8 +108,8 @@ const EnvSchema = z.object({
   SENDING_ENABLED: z.enum(['true', 'false']).default('true'),
   /** Domain used in the Message-ID of outgoing mail. */
   SENDING_DOMAIN: z.string().default('linktuno.example'),
-  /** mock = record only (tests), smtp = deliver through SMTP_URL (Mailpit in dev), none = outreach disabled (demo; needs SENDING_ENABLED=false). Real providers: see ADR-003. */
-  EMAIL_PROVIDER: z.enum(['mock', 'smtp', 'none']).default('mock'),
+  /** mock = record only (tests), smtp = deliver through SMTP_URL, brevo = Brevo HTTPS API (port 443, works on Render Free), none = outreach disabled. */
+  EMAIL_PROVIDER: z.enum(['mock', 'smtp', 'brevo', 'none']).default('mock'),
   DAILY_SEND_CAP: z.coerce.number().int().min(1).default(50),
   /** No recipient is emailed by anyone more than once per this many days. */
   RECIPIENT_COOLDOWN_DAYS: z.coerce.number().int().min(0).default(7),
@@ -216,6 +217,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (cfg.FETCH_FIXTURES === 'true') problems.push('FETCH_FIXTURES must not be enabled');
     if (cfg.WEBHOOK_SECRET === DEV_WEBHOOK_SECRET) problems.push('WEBHOOK_SECRET must be set');
     if (cfg.EMAIL_PROVIDER === 'mock') problems.push('EMAIL_PROVIDER=mock cannot send real mail; configure a real provider (or none with SENDING_ENABLED=false)');
+    if (cfg.EMAIL_PROVIDER === 'brevo' && !cfg.BREVO_API_KEY) problems.push('EMAIL_PROVIDER=brevo needs BREVO_API_KEY');
     if (cfg.EMAIL_PROVIDER === 'none' && cfg.SENDING_ENABLED === 'true') problems.push('EMAIL_PROVIDER=none requires SENDING_ENABLED=false');
     if (cfg.PAYMENT_PROVIDER === 'mock') problems.push('PAYMENT_PROVIDER=mock must not be used in production');
     if (cfg.PAYMENT_PROVIDER === 'razorpay' && !(cfg.RAZORPAY_KEY_ID && cfg.RAZORPAY_KEY_SECRET && cfg.RAZORPAY_WEBHOOK_SECRET)) {

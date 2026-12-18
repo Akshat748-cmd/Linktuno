@@ -31,13 +31,64 @@ export class MemoryMailer implements Mailer {
   }
 }
 
+/** Parses `"Display Name <user@domain>"` or `"user@domain"` into Brevo's `{ name?, email }` shape. */
+export function parseMailbox(raw: string): { name?: string; email: string } {
+  const s = raw.trim();
+  const m = /^(.*?)\s*<([^<>@\s]+@[^<>@\s]+)>$/.exec(s);
+  if (m) {
+    const name = m[1]?.trim().replace(/^["']|["']$/g, '');
+    return name ? { name, email: m[2]!.trim() } : { email: m[2]!.trim() };
+  }
+  return { email: s };
+}
+
+/** Builds a Nodemailer SMTP transport with bounded timeouts so blocked SMTP ports never hang HTTP requests. */
+export function createSmtpTransport(smtpUrl: string) {
+  const u = new URL(smtpUrl);
+  const port = u.port ? Number(u.port) : u.protocol === 'smtps:' ? 465 : 587;
+  return nodemailer.createTransport({
+    host: u.hostname,
+    port,
+    secure: u.protocol === 'smtps:',
+    ...(u.username ? { auth: { user: decodeURIComponent(u.username), pass: decodeURIComponent(u.password) } } : {}),
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+}
+
+/** Posts a transactional/outreach message to Brevo's HTTPS v3 API (`api.brevo.com`, port 443). */
+export async function postBrevoEmail(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  // Fixed vendor host (api.brevo.com), never a user-supplied URL.
+  // eslint-disable-next-line no-restricted-globals
+  fetchImpl: typeof fetch = (url, init) => fetch(url, init),
+): Promise<{ messageId?: string }> {
+  const res = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Brevo mail failed (${res.status}): ${detail.slice(0, 200)}`);
+  }
+  return (await res.json().catch(() => ({}))) as { messageId?: string };
+}
+
 export class SmtpMailer implements Mailer {
   private readonly transport;
   constructor(
     smtpUrl: string,
     private readonly from: string,
   ) {
-    this.transport = nodemailer.createTransport(smtpUrl);
+    this.transport = createSmtpTransport(smtpUrl);
   }
   async send(mail: Mail) {
     await this.transport.sendMail({
@@ -47,6 +98,29 @@ export class SmtpMailer implements Mailer {
       text: mail.text,
       ...(mail.html ? { html: mail.html } : {}),
     });
+  }
+}
+
+/** Delivers transactional email over HTTPS (port 443) via Brevo v3 API — works even where SMTP ports are blocked. */
+export class BrevoApiMailer implements Mailer {
+  constructor(
+    private readonly apiKey: string,
+    private readonly from: string,
+    private readonly fetchImpl?: typeof fetch,
+  ) {}
+
+  async send(mail: Mail) {
+    await postBrevoEmail(
+      this.apiKey,
+      {
+        sender: parseMailbox(this.from),
+        to: [{ email: mail.to }],
+        subject: mail.subject,
+        textContent: mail.text,
+        ...(mail.html ? { htmlContent: mail.html } : {}),
+      },
+      this.fetchImpl,
+    );
   }
 }
 

@@ -12,13 +12,14 @@ export interface CreateAuthDeps {
   /** Postgres in real environments; omitted => in-memory adapter (dev/tests without a database). */
   db?: Db;
   mailer: Mailer;
+  log?: { error: (o: unknown, m?: string) => void };
 }
 
 /**
  * Auth is delegated to better-auth (ADR-009): sessions, email verification, password reset,
  * Google OAuth, account linking, Origin/CSRF checks. We only configure policy and plug in our mailer.
  */
-export function createAuth({ config, db, mailer }: CreateAuthDeps) {
+export function createAuth({ config, db, mailer, log }: CreateAuthDeps) {
   const isProd = config.NODE_ENV === 'production';
   const googleEnabled = Boolean(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET);
 
@@ -68,7 +69,12 @@ export function createAuth({ config, db, mailer }: CreateAuthDeps) {
           resetUrl: url,
           supportEmail: config.SUPPORT_EMAIL,
         });
-        await mailer.send({ to: user.email, ...rendered });
+        try {
+          await mailer.send({ to: user.email, ...rendered });
+        } catch (err) {
+          log?.error({ err, email: user.email }, 'password reset email failed');
+          throw err;
+        }
       },
     },
 
@@ -82,7 +88,12 @@ export function createAuth({ config, db, mailer }: CreateAuthDeps) {
           verifyUrl: url,
           supportEmail: config.SUPPORT_EMAIL,
         });
-        await mailer.send({ to: user.email, ...rendered });
+        try {
+          await mailer.send({ to: user.email, ...rendered });
+        } catch (err) {
+          // Do not abort signup if verification mail fails transiently; user can resend from the menu.
+          log?.error({ err, email: user.email }, 'verification email failed');
+        }
       },
     },
 

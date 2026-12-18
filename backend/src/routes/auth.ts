@@ -126,7 +126,13 @@ async function forwardToAuth(auth: Auth, config: Config, req: FastifyRequest, re
     ...(hasBody ? { body: JSON.stringify(payload) } : {}),
   });
 
-  const res = await auth.handler(request);
+  let res: Response;
+  try {
+    res = await auth.handler(request);
+  } catch (e) {
+    req.log.error({ err: e, path: req.url }, 'auth handler failed');
+    return reply.code(503).send(err('AUTH_UNAVAILABLE', 'Could not complete the request right now. Please try again shortly.'));
+  }
 
   const cookies = res.headers.getSetCookie();
   if (cookies.length > 0) reply.header('set-cookie', cookies);
